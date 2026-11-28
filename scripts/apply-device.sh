@@ -218,6 +218,22 @@ if [ -f "$NETDEV_MK" ] && grep -q 'CONFIG_SWCONFIG_LEDS=y' "$NETDEV_MK"; then
 	say "netdevices.mk: 已关闭 CONFIG_SWCONFIG_LEDS（kernel swconfig_leds -Werror 规避（6.12 按需））"
 fi
 
+# ---------- 7.545) 复位键驱动链内核包（SARADC + adc-keys）----------
+# 上游 FanchmWrt 25.12 的 modules/iio.mk、modules/input.mk 都不定义这两个包，
+# 只在 configs/ 写 =y 会被 make defconfig 静默丢弃，镜像里既没有
+# rockchip_saradc.ko 也没有 adc-keys.ko，DTS 的 io-channels 永远 deferred probe。
+# 设备层补齐包定义并投递到 modules/*.mk（package/kernel/linux/Makefile 会 wildcard 载入），
+# 使产物 manifest 中确实出现 kmod-iio-rockchip-saradc + kmod-input-adc-keys。
+if [ -f "$DEV/kernel-modules/g68-iio-keys.mk" ]; then
+	mkdir -p "$ROOT/package/kernel/linux/modules"
+	cp -f "$DEV/kernel-modules/g68-iio-keys.mk" "$ROOT/package/kernel/linux/modules/g68-iio-keys.mk"
+	cmp -s "$DEV/kernel-modules/g68-iio-keys.mk" "$ROOT/package/kernel/linux/modules/g68-iio-keys.mk" \
+		|| die "复位键驱动链内核包投递失败"
+	say "内核模块包已投递: package/kernel/linux/modules/g68-iio-keys.mk（SARADC + adc-keys）"
+else
+	die "缺少 device/kernel-modules/g68-iio-keys.mk（复位键驱动链将在 defconfig 阶段丢失）"
+fi
+
 # ---------- 7.55) 中文覆盖数据（按已安装应用条件投递）----------
 if [ -d "$DEV/i18n-overlay" ]; then
 	mkdir -p "$ROOT/files/usr/share/g68/i18n-overlay"
