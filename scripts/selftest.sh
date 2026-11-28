@@ -19,6 +19,7 @@ echo "== 0.5 文本文件行尾守卫（CRLF 会让 sh / grep -qx / make defconf
 CRCH=$(printf '\r')
 EOL_N=0
 for f in "$HERE"/scripts/*.sh "$HERE"/configs/*.config "$HERE"/.github/workflows/*.yml \
+         "$HERE"/device/kernel-modules/*.mk \
          "$HERE"/device/files/usr/bin/* "$HERE"/device/files/etc/uci-defaults/*; do
 	[ -f "$f" ] || continue
 	EOL_N=$((EOL_N + 1))
@@ -47,6 +48,20 @@ grep -q 'linux,code = <KEY_RESTART>' "$KDTS" 2>/dev/null \
 grep -q '^CONFIG_PACKAGE_kmod-iio-rockchip-saradc=y' "$HERE/configs/"*.config 2>/dev/null \
 	&& ok "config: SARADC kmod 已启用（adc-keys 可得 io-channel）" \
 	|| bad "config 缺 kmod-iio-rockchip-saradc（复位键驱动链断裂）"
+grep -q '^CONFIG_PACKAGE_kmod-input-adc-keys=y' "$HERE/configs/"*.config 2>/dev/null \
+	&& ok "config: adc-keys 输入驱动已启用（复位键可产生 KEY_RESTART）" \
+	|| bad "config 缺 kmod-input-adc-keys（SARADC 有 io-channel 但无人读取，复位键仍失效）"
+# 2026-11-28 产物实测：上游 FanchmWrt 25.12 并不定义上面两个包，只写 config =y
+# 会被 defconfig 静默丢弃，manifest 里没有 kmod。守卫必须检查"包定义已投递"，
+# 不能只检查 config 文本（否则 selftest 假 PASS，发布无复位键驱动的固件）。
+GMK="$ROOT/package/kernel/linux/modules/g68-iio-keys.mk"
+[ -f "$GMK" ] && cmp -s "$DEV/kernel-modules/g68-iio-keys.mk" "$GMK" \
+	&& ok "内核模块包已投递（g68-iio-keys.mk）" \
+	|| bad "缺 device/kernel-modules/g68-iio-keys.mk 投递（SARADC/adc-keys 会被 defconfig 丢弃）"
+for pat in 'KernelPackage/iio-rockchip-saradc' 'CONFIG_ROCKCHIP_SARADC=m' \
+           'KernelPackage/input-adc-keys' 'CONFIG_KEYBOARD_ADC=m'; do
+	grep -qF "$pat" "$GMK" 2>/dev/null && ok "内核模块定义: $pat" || bad "内核模块定义缺 $pat"
+done
 # 上游升级时板级文件必须保持库存版本（防止被上游同名文件覆盖而改变网络/maskrom 行为）
 cmp -s "$DEV/kernel-dts/rk3568-nsy-g68-plus.dts" "$KDTS" \
 	&& ok "kernel dts 与库存逐字节一致" || bad "kernel dts 与库存不一致"
