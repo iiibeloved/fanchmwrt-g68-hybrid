@@ -42,6 +42,13 @@ SMSC_NET="kmod-phy-smsc kmod-usb-net-smsc95xx"
 #           KernelPackage/nft-fullcone → kmod-nft-fullcone（写错会被 defconfig 静默丢弃）。
 # luci-app-fwx-dashboard 是 UI 入口，缺它则内核模块在但界面不可见。
 FCM="kmod-fwx fwxd libfwx_common kmod-shortcut-fe kmod-nft-fullcone luci-theme-fanchmwrt luci-app-fwx-dashboard"
+# 复位键驱动链（2026-11-28 两层根因之后的产物级守卫）：
+#   kmod-iio-rockchip-saradc —— 提供 DTS 里 <&saradc 0> 这个 io-channel
+#   kmod-input-adc-keys       —— 读取该 io-channel 并上报 KEY_RESTART
+# 上游 feeds 不定义这两个包时，config 里写 =y 会被 defconfig 静默丢弃：
+# 2026-11-28 发布的 966 包镜像正是漏了这两项，长按复位键依旧无效。
+# 因此两阶段（config + manifest）都必须断言，缺一禁止构建/发布。
+RESET_KEY="kmod-iio-rockchip-saradc kmod-input-adc-keys"
 # 风格约束（用户决策 2026-11-23）：本固件使用 FanchmWrt 原生风格，
 # 不使用 iStoreOS 的 QuickStart 首页 / 应用商城 / Argon 主题。
 # 这些包多来自 small/store feed，上游漂移或 package-guard 去重都可能把它们带回，
@@ -111,6 +118,20 @@ for p in $FCM; do
 		ok "行为管理包 $p"
 	else
 		bad "行为管理包 $p 缺失（FanchmWrt 杂交功能不完整，禁止构建/发布）"
+	fi
+done
+
+echo
+echo "== [guard] 复位键驱动链（$MODE: $FILE）=="
+for p in $RESET_KEY; do
+	case "$MODE" in
+		config)   pat="^CONFIG_PACKAGE_${p}=y$" ;;
+		manifest) pat="^${p} - " ;;
+	esac
+	if grep -qE "$pat" "$FILE"; then
+		ok "复位键驱动 $p"
+	else
+		bad "复位键驱动 $p 缺失（adc-keys 将永远 deferred probe，长按 Reset 无效）"
 	fi
 done
 
