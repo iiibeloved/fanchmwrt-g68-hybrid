@@ -17,7 +17,7 @@
 define KernelPackage/iio-rockchip-saradc
   SUBMENU:=Industrial I/O Modules
   TITLE:=Rockchip SARADC support (G68 reset key io-channel)
-  DEPENDS:=@TARGET_rockchip +kmod-iio-core
+  DEPENDS:=@TARGET_rockchip +kmod-iio-core +kmod-industrialio-triggered-buffer
   KCONFIG:= \
 	CONFIG_RESET_CONTROLLER=y \
 	CONFIG_ROCKCHIP_SARADC=m
