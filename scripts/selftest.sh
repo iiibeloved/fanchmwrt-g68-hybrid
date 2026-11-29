@@ -508,6 +508,24 @@ grep -qx 'CONFIG_PACKAGE_luci-app-opkg=y' "$CFG" \
 	&& bad "luci-app-opkg 仍启用（apk 基座上该页面失效，应换成 luci-app-package-manager）" \
 	|| ok "24.10 的 luci-app-opkg 已关闭"
 
+# ---- 电源灯 trigger 内核符号守卫（2026-11-29）----
+# 复位键脚本依赖 timer / default-on 两个内建 LED trigger 做双频反馈。
+# 上游若关掉符号，脚本会静默降级成「按压无可视反馈」（动作本身仍正常），
+# 属于不可接受的退化；device/kernel-config 由 apply-device.sh 追加到
+# 目标内核 config，因此这里同时锁死「符号已声明」与「投递链路存在」。
+echo "== 15. 电源灯 trigger 内核符号守卫 =="
+KC="$HERE/device/kernel-config"
+[ -s "$KC" ] && ok "device/kernel-config 存在" \
+	|| bad "缺 device/kernel-config（LED trigger 无法固化）"
+for sym in CONFIG_LEDS_TRIGGERS=y CONFIG_LEDS_TRIGGER_TIMER=y CONFIG_LEDS_TRIGGER_DEFAULT_ON=y; do
+	grep -qx "$sym" "$KC" \
+		&& ok "内核符号 $sym 已显式声明" \
+		|| bad "内核符号 $sym 缺失（刷机后电源灯不会闪）"
+done
+grep -q 'cat "$DEV/kernel-config"' "$HERE/scripts/apply-device.sh" \
+	&& ok "apply-device.sh 会把 kernel-config 追加到内核 config" \
+	|| bad "apply-device.sh 未投递 kernel-config（符号不会生效）"
+
 if [ "$FAIL" -gt 0 ]; then
 	echo "自检失败：$FAIL 项"
 	exit 1
