@@ -1,6 +1,6 @@
 #!/bin/sh
 # =============================================================================
-#  G68 复位键行为（覆盖 base-files 默认 /etc/rc.button/reset）
+#  G68 复位键行为 + 电源灯频率反馈（覆盖 base-files 默认 /etc/rc.button/reset）
 #
 #  2026-11-29 真机实测结论：
 #    · 内核链路完全正常：CONFIG_KEYBOARD_ADC / kmod-iio-rockchip-saradc 就绪，
@@ -9,12 +9,16 @@
 #    · 默认脚本只在 SEEN < 1 时 reboot、SEEN >= 5 时恢复出厂，
 #      1~4 秒是「静默盲区」：既无动作也无反馈，用户误判「复位键失效」。
 #
-#  本脚本修复两处：
+#  本脚本修复：
 #    1) 消除静默盲区：任何 <5 秒的按压都执行重启（原来 1~4 秒什么都不做）。
-#    2) 长按判定双保险：procd 在 pressed 时收到 return 5，会在 5 秒后以
-#       ACTION=timeout 回调；本脚本在 timeout 时落下标志文件，released 时
-#       「标志存在 或 SEEN>=5」即恢复出厂，不依赖 SEEN 的计算精度。
-#       timeout 时同时保留 failsafe LED 提示，让用户知道何时可以松手。
+#    2) 长按判定双保险：pressed 时 return 5，procd 在 5 秒后以 ACTION=timeout
+#       回调；timeout 落标志文件，released 时「标志存在 或 SEEN>=5」即恢复出厂。
+#    3) 电源灯（PWR / led-power）频率反馈，让用户按压时就能预知松开后的动作：
+#         平时     常亮（default-on，由 DTS 指定）
+#         按下     慢闪 200ms 亮 / 800ms 灭  -> 松开将「普通重启，保留配置」
+#         满 5 秒  快闪  80ms 亮 /  80ms 灭  -> 松开将「恢复出厂设置」
+#       只用内核内建 LED timer trigger，不写 /sys/class/gpio、不改 DTS、
+#       不触碰第二颗 SYS 灯；所有写操作都静默容错，LED 反馈绝不能阻断动作。
 #
 #  基座自适应：iStoreOS 的 /sbin/firstboot 自带 ext4 overlay 实现，
 #  OpenWrt / ImmortalWrt / FanchmWrt 使用 jffs2reset，按运行环境择一。
@@ -27,12 +31,42 @@
 
 OVERLAY="$( grep ' /overlay ' /proc/mounts )"
 FLAG=/tmp/g68-reset-longpress
+LED=/sys/class/leds/led-power
 
 log() { logger -t g68-reset "$*"; }
+
+# -----------------------------------------------------------------------------
+# 电源灯频率反馈。任何一步失败都必须静默放过：LED 只是附加的可观测层。
+# 不再调用 /etc/diag.sh 的 failsafe 状态函数 —— 它会争抢同一颗 led-power，
+# 把这里设好的两档频率覆盖掉，改为由本函数明确表达状态。
+# -----------------------------------------------------------------------------
+g68_led_mode() {
+	[ -d "$LED" ] || return 0
+	case "$1" in
+		idle)
+			echo default-on > "$LED/trigger" 2>/dev/null \
+				|| echo 1 > "$LED/brightness" 2>/dev/null || :
+			;;
+		reboot)
+			echo timer > "$LED/trigger" 2>/dev/null || return 0
+			echo 200 > "$LED/delay_on" 2>/dev/null || :
+			echo 800 > "$LED/delay_off" 2>/dev/null || :
+			;;
+		factory)
+			echo timer > "$LED/trigger" 2>/dev/null || return 0
+			echo 80 > "$LED/delay_on" 2>/dev/null || :
+			echo 80 > "$LED/delay_off" 2>/dev/null || :
+			;;
+	esac
+	return 0
+}
 
 g68_factory_reset() {
 	log "FACTORY RESET (long press confirmed)"
 	echo "FACTORY RESET" > /dev/console
+	g68_led_mode factory
+	# 让快闪至少完整闪一次，用户能看清「这是恢复出厂」
+	sleep 1
 	sync
 	if [ -f /lib/functions/istoreos-boot.sh ] && [ -x /sbin/firstboot ]; then
 		firstboot -y && reboot &
@@ -43,28 +77,33 @@ g68_factory_reset() {
 	else
 		log "FATAL: firstboot / jffs2reset 均不可用"
 		echo "FACTORY RESET FAILED" > /dev/console
+		g68_led_mode idle
 	fi
 }
 
 g68_reboot() {
 	log "REBOOT (short press)"
 	echo "REBOOT" > /dev/console
+	g68_led_mode reboot
+	# 让慢闪至少完整闪一次，用户能看清「这是普通重启」
+	sleep 1
 	sync
-	reboot
+	reboot || g68_led_mode idle
 }
 
 case "$ACTION" in
 pressed)
 	[ -z "$OVERLAY" ] && return 0
 	rm -f "$FLAG"
-	log "pressed"
-	# 5 秒后以 ACTION=timeout 回调：failsafe 提示 + 长按判定
+	log "pressed: LED slow blink (reboot)"
+	g68_led_mode reboot
+	# 5 秒后以 ACTION=timeout 回调：快闪提示 + 长按判定
 	return 5
 	;;
 timeout)
 	: > "$FLAG"
-	log "timeout: held >=5s"
-	[ -f /etc/diag.sh ] && { . /etc/diag.sh; set_state failsafe 2>/dev/null; }
+	log "timeout: held >=5s, LED fast blink (factory reset)"
+	g68_led_mode factory
 	;;
 released)
 	SEEN_S="${SEEN:-0}"

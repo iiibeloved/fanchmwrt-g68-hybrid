@@ -143,8 +143,8 @@ DTS 已把复位键映射从 `KEY_F12` 修正为 `KEY_RESTART`（`label = "reset
 | 场景 | 操作 | 结果 |
 |---|---|---|
 | **刷机进 MaskROM** | **断电 → 按住 Reset 不松开 → 通电**，待 RKDevTool 识别到设备后再松开 | 进入 MaskROM，用 USB 刷机（见[第五节](#五刷机方法)）。这是 U-Boot 上电瞬间独立采样，**不经过内核** |
-| **系统运行时 · 短按 / 中按** | 点按，或按住 1~4 秒后松开 | **普通重启，保留全部配置**（旧版 1~4 秒是静默盲区，本版已消除） |
-| **系统运行时 · 按住到约 5 秒** | 按住不松手 | 系统 LED 切到 **failsafe 闪烁**，只是「可松手恢复出厂」的提示，**并非进入独立救援模式** |
+| **系统运行时 · 短按 / 中按** | 点按，或按住 1~4 秒后松开 | 电源灯**慢闪** → **普通重启，保留全部配置**（旧版 1~4 秒是静默盲区，本版已消除） |
+| **系统运行时 · 按住到约 5 秒** | 按住不松手 | 电源灯由**慢闪切快闪**，只是「可松手恢复出厂」的提示，**并非进入独立救援模式** |
 | **系统运行时 · 长按 ≥ 5 秒** | 看到闪烁提示后、或按住满 5 秒再松开 | **恢复出厂设置**：执行 `firstboot -y && reboot`，清空配置并自动重启，首次启动需再等 1~3 分钟 |
 
 #### 复位键依赖链与守卫（进阶；只想知道怎么用可跳过）
@@ -156,7 +156,7 @@ DTS 已把复位键映射从 `KEY_F12` 修正为 `KEY_RESTART`（`label = "reset
 | ① U-Boot（上电瞬间，2025.10） | `CONFIG_SARADC_ROCKCHIP=y` → `setup_boot_mode()` 由上游公共 `board.c:board_late_init()` 调用 | 长按上电进 MaskROM，供 RKDevTool 识别 | `verify-maskrom.sh` **源码 / 投递 / 编译产物三层断言**，并额外检查 `board.c` 调用点仍在；`maskrom-guard` workflow |
 | ② 内核 ADC + 输入包 | `kmod-iio-rockchip-saradc`（io-channel）+ `kmod-input-adc-keys`（读取并上报）。25.12 上游未定义这两个 kmod，由 `device/kernel-modules/g68-iio-keys.mk` 补出包定义，`apply-device.sh` 投递到 `package/kernel/linux/modules/g68-iio-keys.mk`，强制 `CONFIG_ROCKCHIP_SARADC=m` + `CONFIG_KEYBOARD_ADC=m` | 提供 DTS `<&saradc 0>` 并把它变成按键事件；缺任一即 `/dev/input` 为空、`deferred probe` | `selftest.sh` 断言 config 必选、包定义含 `KernelPackage/iio-rockchip-saradc` 等锚点；`verify-critical.sh` 的 `RESET_KEY="kmod-iio-rockchip-saradc kmod-input-adc-keys"` 对 config / manifest **双阶段各查一次，两个包都查** |
 | ③ 键码映射 | DTS `recovery-key` → `linux,code = <KEY_RESTART>`、`press-threshold-microvolt = <1750>`、`keyup = <1800000>` | 让 `button-hotplug` 识别为系统复位键 | `selftest.sh` **正向**（必须 `KEY_RESTART`）+ **反向**（禁止 `KEY_F12` 残留）守卫；`hw-audit.sh` 交叉核对 DTS ↔ 内核配置 |
-| ④ 用户态 | `kmod-button-hotplug` + `kmod-input-evdev` + `base-files` 的 `/etc/rc.button/reset` | `SEEN < 5` 重启、`SEEN ≥ 5` 或 procd 5s timeout 标志触发恢复出厂 | `selftest.sh` 行为层断言（脚本存在 / 投递一致 / 无 `<1s` 分支 / `return 5`）+ `verify-critical.sh` 全链 `RESET_KEY` 双阶段断言；恢复出厂只清 `/overlay`；恢复出厂只清 `/overlay`，不动固件本身 |
+| ④ 用户态 | `kmod-button-hotplug` + `kmod-input-evdev` + `base-files` 的 `/etc/rc.button/reset` | `SEEN < 5` 重启、`SEEN ≥ 5` 或 procd 5s timeout 标志触发恢复出厂 | `selftest.sh` 行为层断言（脚本存在 / 投递一致 / 无 `<1s` 分支 / `return 5` / 电源灯双频 + 零裸 GPIO）+ `verify-critical.sh` 全链 `RESET_KEY` 双阶段断言；恢复出厂只清 `/overlay`；恢复出厂只清 `/overlay`，不动固件本身 |
 
 > **SARADC 驱动前提（重要）**：② 两个 kmod 与 ③ `KEY_RESTART` 映射必须同时成立。**早期固件（2026-11-28 之前）两项都不满足**——既缺驱动，键码又是 `KEY_F12`（不在 `button-hotplug` 映射表内），系统运行时按复位键完全无反应，**且无法在线补救**（apk / 官方 kmods 源没有 vermagic 精确匹配的 ko，内核也未开 `CONFIG_DEVMEM` / `/dev/mem`）；本版本已补齐。若仍在用旧固件又需恢复出厂，请 SSH / TTYD 执行 `firstboot -y && reboot`，或在 LuCI「系统 → 备份/升级 → 执行恢复出厂」操作。
 >
@@ -169,6 +169,20 @@ DTS 已把复位键映射从 `KEY_F12` 修正为 `KEY_RESTART`（`label = "reset
 > 本版本投递 G68 定制 `/etc/rc.button/reset`：任何 `<5s` 的按压都执行重启（盲区归零）；`pressed` 时 `return 5` 让 procd 在 5 秒后以 `ACTION=timeout` 回调，落下长按标志并触发 failsafe LED 提示，`released` 时「标志存在 **或** `SEEN ≥ 5`」即恢复出厂（长按判定不再依赖 `SEEN` 精度）；每次动作都写 `logger -t g68-reset`，可用 `logread | grep g68-reset` 复核。恢复出厂命令按基座自适应（iStoreOS 用 `firstboot -y`，OpenWrt 系用 `jffs2reset -y`）。
 >
 > **守卫**：`selftest.sh` 断言定制脚本存在、与 `files/` 投递逐字节一致、含 `return 5` / `g68_reboot` / `g68_factory_reset`、且**禁止** `<1s` 专属分支；`verify-critical.sh` 的 `RESET_KEY` 扩为 `kmod-iio-rockchip-saradc` + `kmod-button-hotplug` + `kmod-input-core`（fcm 另含 `kmod-input-adc-keys`），在 defconfig 后的 `.config` 与最终 `packages.manifest` **双阶段 fail-fast**；hybrid/DSA 另校验上游 `config-6.6` 的 `CONFIG_KEYBOARD_ADC=y` / `CONFIG_INPUT_EVDEV=y` / `CONFIG_IIO=y`，防跟随上游时静默退化。standalone 无这套脚本，改由 `docs/baseline.sha256` 冻结新文件指纹。
+
+#### 电源灯频率反馈（2026-11-29）
+
+> **为什么用电源灯**：外壳标 `SYS` 的下方灯在四仓 DTS、三份公开 DTS、飞牛 `fn-g18.dtb`、魔改镜像内 DTB、原机 WayOS SPI 备份里**都没有设备树节点**；SoC GPIO 候选 `gpio0 21 / 23 / 18 / 16` 逐脚受控实测（含 `pwmchip1` 两种极性）均不能点亮，判定它不在 RK3568 的 GPIO 上。为避免继续写运行时 GPIO 造成设备失联，本版本放弃第二颗灯，改用**已声明且内核已实证可控**的 `led-power`（上灯 / 电源灯）。
+>
+> | 按压阶段 | 电源灯表现 | 松开后动作 |
+> | --- | --- | --- |
+> | 平时 | **常亮**（`default-on`） | — |
+> | 按下（未到 5 秒） | **慢闪** 200ms 亮 / 800ms 灭 | 普通重启，**保留全部配置** |
+> | 按住满 5 秒（`ACTION=timeout`） | **快闪** 80ms 亮 / 80ms 灭 | **恢复出厂设置** |
+>
+> 实现只用 `/sys/class/leds/led-power` 的 `timer` trigger（真机 `/proc/config.gz` 实证 `CONFIG_LEDS_TRIGGER_TIMER=y`），**不写 `/sys/class/gpio`、不改 pinmux、不改 DTS、不触碰第二颗灯**。所有 LED 写操作都静默容错，LED 反馈是附加层，绝不会阻断 `reboot` / `firstboot`。同时不再调用 `/etc/diag.sh` 的 `set_state failsafe`，避免它争抢同一颗灯把两档频率覆盖掉。动作前保留 1 秒闪烁，保证短按也能看清一次完整慢闪。
+>
+> **守卫**：hybrid 系 `selftest.sh` 锁定 `g68_led_mode`、两档 `delay_on/off` 数值、`default-on` 恢复、`led-power` 路径，并**禁止**脚本出现裸 GPIO 写入、diag.sh 的 failsafe 状态函数或引用未声明的 `led-sys`；standalone 无该脚本，由 `docs/baseline.sha256` 冻结脚本指纹。
 
 > **说明**
 > - 恢复出厂只清除用户配置（`/overlay`），**不会抹掉固件本身，也不会退回旧版本**；完成后需重新走初始化设置。
@@ -243,6 +257,8 @@ DTS 已把复位键映射从 `KEY_F12` 修正为 `KEY_RESTART`（`label = "reset
 ---
 
 ## 十、技术实现（进阶）
+
+<!-- 2026-11-29 电源灯双频反馈 --> 复位键的**可视反馈**同样受守卫：hybrid 系 `selftest.sh` 锁定 `led-power` 的慢闪 200/800ms（重启）与快闪 80/80ms（恢复出厂）、`default-on` 恢复路径，并禁止裸 GPIO 写入与 diag.sh 的 failsafe 状态函数争抢；standalone 由 `docs/baseline.sha256` 冻结脚本指纹。该实现零 GPIO 操作、零 DTS 改动，跟随上游时只允许「重建并复验」，不得退回无声按压。
 
 <!-- 2026-11-29 复位键行为层守卫 --> 系统运行时复位键除了「驱动链齐备」，**行为层**同样受守卫：`selftest.sh` 锁定定制 `/etc/rc.button/reset`（消除 1~4s 静默盲区、5s timeout 双触发长按判定、每次动作写 `g68-reset` 日志），`verify-critical.sh` 的 `RESET_KEY` 覆盖 `kmod-iio-rockchip-saradc` / `kmod-button-hotplug` / `kmod-input-core` 全链并做 config + manifest 双阶段断言；standalone 由 `docs/baseline.sha256` 冻结脚本指纹。跟随上游是「重建并复验」，不是守卫退化。
 

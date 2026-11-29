@@ -77,6 +77,38 @@ else
 		|| bad "复位键脚本未投递到 files/（apply-device.sh 失效）"
 fi
 
+# ---- 电源灯双频反馈守卫（2026-11-29）----
+# 第二颗 SYS 灯不在任何已知 DTS，SoC GPIO 候选 21/23/18/16 实测均不亮；
+# 改用已声明的 led-power + 内建 timer trigger 做零风险可视反馈。
+# 这里同时锁死「不写裸 GPIO」与「不引用第二颗灯」，防止上游/后续改动把
+# GPIO 盲扫或 diag.sh 争抢 LED 的逻辑带回来，重演真机失联。
+if [ -f "$RB" ]; then
+	grep -q 'g68_led_mode' "$RB" \
+		&& ok "复位键脚本含电源灯频率反馈函数" \
+		|| bad "复位键脚本缺电源灯反馈（按压无可视提示）"
+	grep -q 'echo 200 > "$LED/delay_on"' "$RB" && grep -q 'echo 800 > "$LED/delay_off"' "$RB" \
+		&& ok "短按档：慢闪 200/800ms（松开将重启）" \
+		|| bad "短按档慢闪 200/800ms 丢失"
+	grep -q 'echo 80 > "$LED/delay_on"' "$RB" && grep -q 'echo 80 > "$LED/delay_off"' "$RB" \
+		&& ok "长按档：快闪 80/80ms（松开将恢复出厂）" \
+		|| bad "长按档快闪 80/80ms 丢失"
+	grep -q 'echo default-on > "$LED/trigger"' "$RB" \
+		&& ok "异常路径可恢复电源灯常亮" \
+		|| bad "缺电源灯常亮恢复（异常后灯会一直闪）"
+	grep -q 'LED=/sys/class/leds/led-power' "$RB" \
+		&& ok "只驱动已声明的 led-power" \
+		|| bad "电源灯设备路径被改动"
+	! grep -qE 'echo[[:space:]].*>[[:space:]]*/sys/class/gpio' "$RB" \
+		&& ok "复位键脚本不写裸 GPIO（避免 eMMC/GMAC 误伤）" \
+		|| bad "复位键脚本出现裸 GPIO 写入"
+	! grep -qE '^[[:space:]]*set_state[[:space:]]+failsafe' "$RB" \
+		&& ok "不再调用 diag.sh 的 failsafe 状态函数（避免争抢同一颗灯）" \
+		|| bad "diag.sh 的 failsafe 状态函数会覆盖两档频率"
+	! grep -q 'led-sys' "$RB" \
+		&& ok "不引用未声明的第二颗灯" \
+		|| bad "复位键脚本引用了不存在的 SYS 灯"
+fi
+
 grep -q '^CONFIG_PACKAGE_kmod-input-adc-keys=y' "$HERE/configs/"*.config 2>/dev/null \
 	&& ok "config: adc-keys 输入驱动已启用（复位键可产生 KEY_RESTART）" \
 	|| bad "config 缺 kmod-input-adc-keys（SARADC 有 io-channel 但无人读取，复位键仍失效）"
