@@ -48,7 +48,9 @@ FCM="kmod-fwx fwxd libfwx_common kmod-shortcut-fe kmod-nft-fullcone luci-theme-f
 # 上游 feeds 不定义这两个包时，config 里写 =y 会被 defconfig 静默丢弃：
 # 2026-11-28 发布的 966 包镜像正是漏了这两项，长按复位键依旧无效。
 # 因此两阶段（config + manifest）都必须断言，缺一禁止构建/发布。
-RESET_KEY="kmod-iio-rockchip-saradc kmod-input-adc-keys"
+RESET_KEY="kmod-iio-rockchip-saradc kmod-input-adc-keys kmod-button-hotplug kmod-input-core"
+# 全链：saradc(io-channel) -> adc-keys(KEY_RESTART) -> button-hotplug(uevent) -> input-core；
+# 任一环缺失都会让守卫看似通过、真机按键却无反应（2026-11-29 行为层复验补入）。
 # 风格约束（用户决策 2026-11-23）：本固件使用 FanchmWrt 原生风格，
 # 不使用 iStoreOS 的 QuickStart 首页 / 应用商城 / Argon 主题。
 # 这些包多来自 small/store feed，上游漂移或 package-guard 去重都可能把它们带回，

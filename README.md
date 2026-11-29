@@ -136,16 +136,16 @@ LuCI → 系统 → 备份/升级 → 上传 .img.gz → 勾选「保留配置�
 
 ## 六、刷机后注意事项
 
-### 🔧 刷机后复位键的正确用法（新版本已修复）
+### 🔧 刷机后复位键的正确用法（2026-11-29 真机复验）
 
-本版本已把 DTS 里复位键的映射从 `KEY_F12` 修正为 `KEY_RESTART`（`label = "reset"`），**系统运行时长按复位键现在可以正常恢复出厂**。同一个物理按键在两个阶段的作用完全不同，请勿混淆：
+DTS 已把复位键映射从 `KEY_F12` 修正为 `KEY_RESTART`（`label = "reset"`），并补齐 SARADC 驱动链。**2026-11-29 真机复验**：短按可重启、长按可恢复出厂；此前「按复位键不起作用」的根因是用户态脚本的 1~4 秒静默盲区，本版本已用定制 `/etc/rc.button/reset` 消除。同一个物理按键在两个阶段的作用完全不同，请勿混淆：
 
 | 场景 | 操作 | 结果 |
 |---|---|---|
 | **刷机进 MaskROM** | **断电 → 按住 Reset 不松开 → 通电**，待 RKDevTool 识别到设备后再松开 | 进入 MaskROM，用 USB 刷机（见[第五节](#五刷机方法)）。这是 U-Boot 上电瞬间独立采样，**不经过内核** |
-| **系统运行时 · 短按** | 点按复位键（小于 1 秒即松开） | 普通重启，**保留全部配置** |
-| **系统运行时 · 按住约 5 秒** | 按住不松开约 5 秒 | 进入 **failsafe 安全模式**（保留配置，可用于救援） |
-| **系统运行时 · 长按 ≥ 5 秒** | 按住 5 秒以上再松开 | **恢复出厂设置**：执行 `firstboot -y && reboot`，清空配置并自动重启，首次启动需再等 1~3 分钟 |
+| **系统运行时 · 短按 / 中按** | 点按，或按住 1~4 秒后松开 | **普通重启，保留全部配置**（旧版 1~4 秒是静默盲区，本版已消除） |
+| **系统运行时 · 按住到约 5 秒** | 按住不松手 | 系统 LED 切到 **failsafe 闪烁**，只是「可松手恢复出厂」的提示，**并非进入独立救援模式** |
+| **系统运行时 · 长按 ≥ 5 秒** | 看到闪烁提示后、或按住满 5 秒再松开 | **恢复出厂设置**：执行 `firstboot -y && reboot`，清空配置并自动重启，首次启动需再等 1~3 分钟 |
 
 #### 复位键依赖链与守卫（进阶；只想知道怎么用可跳过）
 
@@ -156,17 +156,26 @@ LuCI → 系统 → 备份/升级 → 上传 .img.gz → 勾选「保留配置�
 | ① U-Boot（上电瞬间，2025.10） | `CONFIG_SARADC_ROCKCHIP=y` → `setup_boot_mode()` 由上游公共 `board.c:board_late_init()` 调用 | 长按上电进 MaskROM，供 RKDevTool 识别 | `verify-maskrom.sh` **源码 / 投递 / 编译产物三层断言**，并额外检查 `board.c` 调用点仍在；`maskrom-guard` workflow |
 | ② 内核 ADC + 输入包 | `kmod-iio-rockchip-saradc`（io-channel）+ `kmod-input-adc-keys`（读取并上报）。25.12 上游未定义这两个 kmod，由 `device/kernel-modules/g68-iio-keys.mk` 补出包定义，`apply-device.sh` 投递到 `package/kernel/linux/modules/g68-iio-keys.mk`，强制 `CONFIG_ROCKCHIP_SARADC=m` + `CONFIG_KEYBOARD_ADC=m` | 提供 DTS `<&saradc 0>` 并把它变成按键事件；缺任一即 `/dev/input` 为空、`deferred probe` | `selftest.sh` 断言 config 必选、包定义含 `KernelPackage/iio-rockchip-saradc` 等锚点；`verify-critical.sh` 的 `RESET_KEY="kmod-iio-rockchip-saradc kmod-input-adc-keys"` 对 config / manifest **双阶段各查一次，两个包都查** |
 | ③ 键码映射 | DTS `recovery-key` → `linux,code = <KEY_RESTART>`、`press-threshold-microvolt = <1750>`、`keyup = <1800000>` | 让 `button-hotplug` 识别为系统复位键 | `selftest.sh` **正向**（必须 `KEY_RESTART`）+ **反向**（禁止 `KEY_F12` 残留）守卫；`hw-audit.sh` 交叉核对 DTS ↔ 内核配置 |
-| ④ 用户态 | `kmod-button-hotplug` + `kmod-input-evdev` + `base-files` 的 `/etc/rc.button/reset` | `SEEN < 1` 重启、`SEEN ≥ 5` 执行 `firstboot -y && reboot` | 随最终 `packages.manifest` 实证交付；恢复出厂只清 `/overlay`，不动固件本身 |
+| ④ 用户态 | `kmod-button-hotplug` + `kmod-input-evdev` + `base-files` 的 `/etc/rc.button/reset` | `SEEN < 5` 重启、`SEEN ≥ 5` 或 procd 5s timeout 标志触发恢复出厂 | `selftest.sh` 行为层断言（脚本存在 / 投递一致 / 无 `<1s` 分支 / `return 5`）+ `verify-critical.sh` 全链 `RESET_KEY` 双阶段断言；恢复出厂只清 `/overlay`；恢复出厂只清 `/overlay`，不动固件本身 |
 
 > **SARADC 驱动前提（重要）**：② 两个 kmod 与 ③ `KEY_RESTART` 映射必须同时成立。**早期固件（2026-11-28 之前）两项都不满足**——既缺驱动，键码又是 `KEY_F12`（不在 `button-hotplug` 映射表内），系统运行时按复位键完全无反应，**且无法在线补救**（apk / 官方 kmods 源没有 vermagic 精确匹配的 ko，内核也未开 `CONFIG_DEVMEM` / `/dev/mem`）；本版本已补齐。若仍在用旧固件又需恢复出厂，请 SSH / TTYD 执行 `firstboot -y && reboot`，或在 LuCI「系统 → 备份/升级 → 执行恢复出厂」操作。
 >
 > **为什么必须守到最终产物（manifest）**：2026-11-28 的早期 Release 曾出现「config 里写了 `CONFIG_PACKAGE_kmod-iio-rockchip-saradc=y`、编译也显示成功，但 `packages.manifest` 里没有驱动」——刷入后复位键依旧失效。只查 config 会漏掉「配置写了、包没进镜像」这类静默退化，因此 `verify-critical.sh` 做**双阶段 fail-fast**：`make defconfig` 后查真实 `.config`，收集产物时再查 `packages.manifest`，任一阶段缺任一 RESET_KEY 包即阻断构建 / 禁止发布。网络生命线、蜂窝 32 包移除、SMSC 以太网 PHY 保留、FanchmWrt 原生风格也都由同一套双阶段断言锁定（详见第十节「不变量」）。
 
+#### 复位键行为层修复（2026-11-29 真机复验）
+
+> **为什么改用户态脚本**：刷入 11.28-r1 后反馈「按复位键不起作用」。SSH 逐层取证显示内核链路**完全正常**——`CONFIG_KEYBOARD_ADC=y`、`CONFIG_ROCKCHIP_SARADC=m`、`kmod-iio-rockchip-saradc` 已加载，`/dev/input/event0` 上报 `EV_KEY / KEY_RESTART(408)` 的完整按下与释放，`button-hotplug → procd → /etc/rc.button/reset` 分发也在工作（短按确实重启、长按确实恢复出厂）。真正的断点在 `base-files` 默认脚本：只在 `SEEN < 1` 重启、`SEEN ≥ 5` 恢复出厂，**1~4 秒既不动作也不反馈**，用户因此误判按键失效。
+>
+> 本版本投递 G68 定制 `/etc/rc.button/reset`：任何 `<5s` 的按压都执行重启（盲区归零）；`pressed` 时 `return 5` 让 procd 在 5 秒后以 `ACTION=timeout` 回调，落下长按标志并触发 failsafe LED 提示，`released` 时「标志存在 **或** `SEEN ≥ 5`」即恢复出厂（长按判定不再依赖 `SEEN` 精度）；每次动作都写 `logger -t g68-reset`，可用 `logread | grep g68-reset` 复核。恢复出厂命令按基座自适应（iStoreOS 用 `firstboot -y`，OpenWrt 系用 `jffs2reset -y`）。
+>
+> **守卫**：`selftest.sh` 断言定制脚本存在、与 `files/` 投递逐字节一致、含 `return 5` / `g68_reboot` / `g68_factory_reset`、且**禁止** `<1s` 专属分支；`verify-critical.sh` 的 `RESET_KEY` 扩为 `kmod-iio-rockchip-saradc` + `kmod-button-hotplug` + `kmod-input-core`（fcm 另含 `kmod-input-adc-keys`），在 defconfig 后的 `.config` 与最终 `packages.manifest` **双阶段 fail-fast**；hybrid/DSA 另校验上游 `config-6.6` 的 `CONFIG_KEYBOARD_ADC=y` / `CONFIG_INPUT_EVDEV=y` / `CONFIG_IIO=y`，防跟随上游时静默退化。standalone 无这套脚本，改由 `docs/baseline.sha256` 冻结新文件指纹。
+
 > **说明**
 > - 恢复出厂只清除用户配置（`/overlay`），**不会抹掉固件本身，也不会退回旧版本**；完成后需重新走初始化设置。
 > - 旧版固件因 DTS 把该键映射为 `KEY_F12`，系统运行时按复位键**没有任何反应**；新版本已修复，并在 `scripts/selftest.sh` 加了正向 + 反向守卫（必须为 `KEY_RESTART`、禁止 `KEY_F12` 残留），防止上游更新把它改回去；`verify-critical.sh` 另对 `kmod-iio-rockchip-saradc` + `kmod-input-adc-keys` 做 config / manifest 双阶段断言，防止「配置写了、产物漏包」导致驱动实际没进镜像。
 > - **MaskROM 与恢复出厂互不冲突**：前者是上电瞬间 U-Boot 的行为，后者是 Linux 系统运行时的行为；因此刷机流程（第五节）保持不变。
-> - 判断依据见 `/etc/rc.button/reset`：`SEEN < 1` 重启、`SEEN ≥ 5` 执行 `firstboot -y && reboot`。
+> - 判断依据见 G68 定制 `/etc/rc.button/reset`：`SEEN < 5` 重启、`SEEN ≥ 5`（或 5s timeout 标志）恢复出厂；每次动作都会写日志，复核命令 `logread | grep g68-reset`。
+> - **旧版固件刷入后不要反复按 2~4 秒**：那正是默认脚本的静默盲区；本版本已消除，若仍在用旧固件请按住满 5 秒再松开，或直接 SSH 执行 `firstboot -y && reboot`。
 
 > 本节是新旧版本差异最容易被忽略的地方，请按序号操作。
 
@@ -234,6 +243,8 @@ LuCI → 系统 → 备份/升级 → 上传 .img.gz → 勾选「保留配置�
 ---
 
 ## 十、技术实现（进阶）
+
+<!-- 2026-11-29 复位键行为层守卫 --> 系统运行时复位键除了「驱动链齐备」，**行为层**同样受守卫：`selftest.sh` 锁定定制 `/etc/rc.button/reset`（消除 1~4s 静默盲区、5s timeout 双触发长按判定、每次动作写 `g68-reset` 日志），`verify-critical.sh` 的 `RESET_KEY` 覆盖 `kmod-iio-rockchip-saradc` / `kmod-button-hotplug` / `kmod-input-core` 全链并做 config + manifest 双阶段断言；standalone 由 `docs/baseline.sha256` 冻结脚本指纹。跟随上游是「重建并复验」，不是守卫退化。
 
 ### 10.1 为什么叫“杂交”（Hybrid）
 

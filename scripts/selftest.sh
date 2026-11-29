@@ -48,6 +48,35 @@ grep -q 'linux,code = <KEY_RESTART>' "$KDTS" 2>/dev/null \
 grep -q '^CONFIG_PACKAGE_kmod-iio-rockchip-saradc=y' "$HERE/configs/"*.config 2>/dev/null \
 	&& ok "config: SARADC kmod 已启用（adc-keys 可得 io-channel）" \
 	|| bad "config 缺 kmod-iio-rockchip-saradc（复位键驱动链断裂）"
+# ---- 复位键「行为层」守卫（2026-11-29 真机实测）----
+# 内核链路（KEY_RESTART / SARADC / button-hotplug / procd）逐层实证正常；
+# 真正让用户觉得「按复位键不起作用」的是 base-files 默认脚本的 1~4 秒静默盲区：
+# 只有 SEEN<1 重启、SEEN>=5 恢复出厂，中间既不动作也不反馈。
+# 必须投递 G68 定制 /etc/rc.button/reset 并锁死行为，否则上游升级会静默回退。
+RB="$DEV/files/etc/rc.button/reset"
+RBDST="$ROOT/files/etc/rc.button/reset"
+if [ ! -f "$RB" ]; then
+	bad "缺 G68 定制复位键脚本 device/files/etc/rc.button/reset（1~4s 静默盲区会重现）"
+else
+	ok "G68 定制复位键脚本存在"
+	grep -q '^#!/bin/sh' "$RB" && ok "复位键脚本 shebang 正确" || bad "复位键脚本 shebang 错误"
+	grep -q 'return 5' "$RB" \
+		&& ok "复位键脚本声明 5s timeout 回调（failsafe 提示 + 长按判定）" \
+		|| bad "复位键脚本缺 return 5（5s 长按判定不可靠）"
+	grep -q 'g68_factory_reset' "$RB" && ok "复位键脚本含恢复出厂动作" || bad "复位键脚本缺恢复出厂动作"
+	grep -q 'g68_reboot' "$RB" && ok "复位键脚本含重启动作" || bad "复位键脚本缺重启动作"
+	! grep -q '"\$SEEN" -lt 1' "$RB" \
+		&& ok "无 <1s 专属分支（1~4s 静默盲区已消除）" \
+		|| bad "仍存在 <1s 专属分支（1~4s 静默盲区）"
+	grep -q 'SEEN_S" -ge 5' "$RB" && ok "长按阈值 >=5s 保留" || bad "长按阈值 >=5s 丢失"
+	grep -q 'firstboot' "$RB" && grep -q 'jffs2reset' "$RB" \
+		&& ok "恢复出厂按基座自适应（firstboot / jffs2reset）" \
+		|| bad "恢复出厂未做基座自适应"
+	cmp -s "$RB" "$RBDST" \
+		&& ok "复位键脚本已投递到 files/" \
+		|| bad "复位键脚本未投递到 files/（apply-device.sh 失效）"
+fi
+
 grep -q '^CONFIG_PACKAGE_kmod-input-adc-keys=y' "$HERE/configs/"*.config 2>/dev/null \
 	&& ok "config: adc-keys 输入驱动已启用（复位键可产生 KEY_RESTART）" \
 	|| bad "config 缺 kmod-input-adc-keys（SARADC 有 io-channel 但无人读取，复位键仍失效）"

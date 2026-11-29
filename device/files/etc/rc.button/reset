@@ -1,0 +1,91 @@
+#!/bin/sh
+# =============================================================================
+#  G68 复位键行为（覆盖 base-files 默认 /etc/rc.button/reset）
+#
+#  2026-11-29 真机实测结论：
+#    · 内核链路完全正常：CONFIG_KEYBOARD_ADC / kmod-iio-rockchip-saradc 就绪，
+#      /dev/input/event0 上报 EV_KEY code=408 (KEY_RESTART) 的按下与释放，
+#      button-hotplug -> procd -> /etc/rc.button/reset 分发也正常。
+#    · 默认脚本只在 SEEN < 1 时 reboot、SEEN >= 5 时恢复出厂，
+#      1~4 秒是「静默盲区」：既无动作也无反馈，用户误判「复位键失效」。
+#
+#  本脚本修复两处：
+#    1) 消除静默盲区：任何 <5 秒的按压都执行重启（原来 1~4 秒什么都不做）。
+#    2) 长按判定双保险：procd 在 pressed 时收到 return 5，会在 5 秒后以
+#       ACTION=timeout 回调；本脚本在 timeout 时落下标志文件，released 时
+#       「标志存在 或 SEEN>=5」即恢复出厂，不依赖 SEEN 的计算精度。
+#       timeout 时同时保留 failsafe LED 提示，让用户知道何时可以松手。
+#
+#  基座自适应：iStoreOS 的 /sbin/firstboot 自带 ext4 overlay 实现，
+#  OpenWrt / ImmortalWrt / FanchmWrt 使用 jffs2reset，按运行环境择一。
+#
+#  注意：procd 以 ". /etc/rc.button/%BUTTON%" 源码加载本脚本，并把返回值当作
+#  「多少秒后以 ACTION=timeout 回调」。因此只能用 return，禁止 exit。
+# =============================================================================
+
+. /lib/functions.sh
+
+OVERLAY="$( grep ' /overlay ' /proc/mounts )"
+FLAG=/tmp/g68-reset-longpress
+
+log() { logger -t g68-reset "$*"; }
+
+g68_factory_reset() {
+	log "FACTORY RESET (long press confirmed)"
+	echo "FACTORY RESET" > /dev/console
+	sync
+	if [ -f /lib/functions/istoreos-boot.sh ] && [ -x /sbin/firstboot ]; then
+		firstboot -y && reboot &
+	elif command -v jffs2reset >/dev/null 2>&1; then
+		jffs2reset -y && reboot &
+	elif command -v firstboot >/dev/null 2>&1; then
+		firstboot -y && reboot &
+	else
+		log "FATAL: firstboot / jffs2reset 均不可用"
+		echo "FACTORY RESET FAILED" > /dev/console
+	fi
+}
+
+g68_reboot() {
+	log "REBOOT (short press)"
+	echo "REBOOT" > /dev/console
+	sync
+	reboot
+}
+
+case "$ACTION" in
+pressed)
+	[ -z "$OVERLAY" ] && return 0
+	rm -f "$FLAG"
+	log "pressed"
+	# 5 秒后以 ACTION=timeout 回调：failsafe 提示 + 长按判定
+	return 5
+	;;
+timeout)
+	: > "$FLAG"
+	log "timeout: held >=5s"
+	[ -f /etc/diag.sh ] && { . /etc/diag.sh; set_state failsafe 2>/dev/null; }
+	;;
+released)
+	SEEN_S="${SEEN:-0}"
+	SEEN_S="${SEEN_S%%.*}"
+	case "$SEEN_S" in
+		''|*[!0-9]*) SEEN_S=0 ;;
+	esac
+	log "released SEEN=${SEEN_S} longpress=$([ -f "$FLAG" ] && echo yes || echo no)"
+	if [ -f "$FLAG" ] || [ "$SEEN_S" -ge 5 ]; then
+		rm -f "$FLAG"
+		if [ -n "$OVERLAY" ]; then
+			g68_factory_reset
+		else
+			log "overlay 未挂载，降级为重启"
+			g68_reboot
+		fi
+	else
+		rm -f "$FLAG"
+		g68_reboot
+	fi
+	;;
+esac
+
+return 0
