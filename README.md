@@ -147,11 +147,24 @@ LuCI → 系统 → 备份/升级 → 上传 .img.gz → 勾选「保留配置�
 | **系统运行时 · 按住约 5 秒** | 按住不松开约 5 秒 | 进入 **failsafe 安全模式**（保留配置，可用于救援） |
 | **系统运行时 · 长按 ≥ 5 秒** | 按住 5 秒以上再松开 | **恢复出厂设置**：执行 `firstboot -y && reboot`，清空配置并自动重启，首次启动需再等 1~3 分钟 |
 
-> **SARADC 驱动前提（重要）**：复位键走的是 SARADC（ADC 按键）链路，必须同时满足两点才会生效——① 内核打包 `kmod-iio-rockchip-saradc` 驱动（否则 `adc-keys` 永远 `deferred probe`、`/dev/input` 为空，按键完全无反应）；② DTS 把该键映射为 `KEY_RESTART`。**早期固件（2026-11-28 之前）缺此驱动，物理复位键在系统运行时无效，无法在线补救**（官方源无此 kmod、内核未开 `/dev/mem`）；已在本版本中补齐。若你当前用的仍是旧固件又需要恢复出厂，请 SSH / TTYD 执行 `firstboot -y && reboot`，或在 LuCI「系统 → 备份/升级 → 执行恢复出厂」操作。
+#### 复位键依赖链与守卫（进阶；只想知道怎么用可跳过）
+
+系统运行时按复位键，与刷机时长按进 MaskROM，是**两套互不依赖的链路**：后者只由 U-Boot 在上电瞬间采样 SARADC，**完全不经过内核**；前者要穿过下面四层，任何一层缺失都表现为「按键毫无反应」。本仓是 FanchmWrt 25.12 基座，与 iStoreOS 24.10 姊妹仓的差别在于 **② 的两个 kmod 需要由设备层自己补出包定义**。
+
+| 层 | 组件 | 作用 | 由哪道守卫锁定 |
+|---|---|---|---|
+| ① U-Boot（上电瞬间，2025.10） | `CONFIG_SARADC_ROCKCHIP=y` → `setup_boot_mode()` 由上游公共 `board.c:board_late_init()` 调用 | 长按上电进 MaskROM，供 RKDevTool 识别 | `verify-maskrom.sh` **源码 / 投递 / 编译产物三层断言**，并额外检查 `board.c` 调用点仍在；`maskrom-guard` workflow |
+| ② 内核 ADC + 输入包 | `kmod-iio-rockchip-saradc`（io-channel）+ `kmod-input-adc-keys`（读取并上报）。25.12 上游未定义这两个 kmod，由 `device/kernel-modules/g68-iio-keys.mk` 补出包定义，`apply-device.sh` 投递到 `package/kernel/linux/modules/g68-iio-keys.mk`，强制 `CONFIG_ROCKCHIP_SARADC=m` + `CONFIG_KEYBOARD_ADC=m` | 提供 DTS `<&saradc 0>` 并把它变成按键事件；缺任一即 `/dev/input` 为空、`deferred probe` | `selftest.sh` 断言 config 必选、包定义含 `KernelPackage/iio-rockchip-saradc` 等锚点；`verify-critical.sh` 的 `RESET_KEY="kmod-iio-rockchip-saradc kmod-input-adc-keys"` 对 config / manifest **双阶段各查一次，两个包都查** |
+| ③ 键码映射 | DTS `recovery-key` → `linux,code = <KEY_RESTART>`、`press-threshold-microvolt = <1750>`、`keyup = <1800000>` | 让 `button-hotplug` 识别为系统复位键 | `selftest.sh` **正向**（必须 `KEY_RESTART`）+ **反向**（禁止 `KEY_F12` 残留）守卫；`hw-audit.sh` 交叉核对 DTS ↔ 内核配置 |
+| ④ 用户态 | `kmod-button-hotplug` + `kmod-input-evdev` + `base-files` 的 `/etc/rc.button/reset` | `SEEN < 1` 重启、`SEEN ≥ 5` 执行 `firstboot -y && reboot` | 随最终 `packages.manifest` 实证交付；恢复出厂只清 `/overlay`，不动固件本身 |
+
+> **SARADC 驱动前提（重要）**：② 两个 kmod 与 ③ `KEY_RESTART` 映射必须同时成立。**早期固件（2026-11-28 之前）两项都不满足**——既缺驱动，键码又是 `KEY_F12`（不在 `button-hotplug` 映射表内），系统运行时按复位键完全无反应，**且无法在线补救**（apk / 官方 kmods 源没有 vermagic 精确匹配的 ko，内核也未开 `CONFIG_DEVMEM` / `/dev/mem`）；本版本已补齐。若仍在用旧固件又需恢复出厂，请 SSH / TTYD 执行 `firstboot -y && reboot`，或在 LuCI「系统 → 备份/升级 → 执行恢复出厂」操作。
+>
+> **为什么必须守到最终产物（manifest）**：2026-11-28 的早期 Release 曾出现「config 里写了 `CONFIG_PACKAGE_kmod-iio-rockchip-saradc=y`、编译也显示成功，但 `packages.manifest` 里没有驱动」——刷入后复位键依旧失效。只查 config 会漏掉「配置写了、包没进镜像」这类静默退化，因此 `verify-critical.sh` 做**双阶段 fail-fast**：`make defconfig` 后查真实 `.config`，收集产物时再查 `packages.manifest`，任一阶段缺任一 RESET_KEY 包即阻断构建 / 禁止发布。网络生命线、蜂窝 32 包移除、SMSC 以太网 PHY 保留、FanchmWrt 原生风格也都由同一套双阶段断言锁定（详见第十节「不变量」）。
 
 > **说明**
 > - 恢复出厂只清除用户配置（`/overlay`），**不会抹掉固件本身，也不会退回旧版本**；完成后需重新走初始化设置。
-> - 旧版固件因 DTS 把该键映射为 `KEY_F12`，系统运行时按复位键**没有任何反应**；新版本已修复，并在 `scripts/selftest.sh` 加了正向 + 反向守卫（必须为 `KEY_RESTART`、禁止 `KEY_F12` 残留），防止上游更新把它改回去。
+> - 旧版固件因 DTS 把该键映射为 `KEY_F12`，系统运行时按复位键**没有任何反应**；新版本已修复，并在 `scripts/selftest.sh` 加了正向 + 反向守卫（必须为 `KEY_RESTART`、禁止 `KEY_F12` 残留），防止上游更新把它改回去；`verify-critical.sh` 另对 `kmod-iio-rockchip-saradc` + `kmod-input-adc-keys` 做 config / manifest 双阶段断言，防止「配置写了、产物漏包」导致驱动实际没进镜像。
 > - **MaskROM 与恢复出厂互不冲突**：前者是上电瞬间 U-Boot 的行为，后者是 Linux 系统运行时的行为；因此刷机流程（第五节）保持不变。
 > - 判断依据见 `/etc/rc.button/reset`：`SEEN < 1` 重启、`SEEN ≥ 5` 执行 `firstboot -y && reboot`。
 
@@ -236,6 +249,7 @@ LuCI → 系统 → 备份/升级 → 上传 .img.gz → 勾选「保留配置�
 - **4096 MiB rootfs_data**：上游 `gen_image_generic.sh` 在 25.12 无 `USERDATASIZE` 锚点，`apply-device.sh` 已在 ptgen 的 `rootfs -p` 后插入第三分区 `-p "${USERDATASIZE:-4096}m"`；产物级 `check-partition-table.py` 只读 gzip 流前 512 字节解析 MBR，要求第三分区标称 4096 MiB，防止“镜像看着对、刷进去 data 分区没了”。
 - **中文条件投递（apk / opkg 双识别）**：`g68-i18n` 优先读 `/lib/apk/db/installed` 的 `P:<包名>` 固定串匹配，另有 opkg 回退；`compat_ok()` 版本指纹（行数差 > 2 跳过）；投递后清 LuCI 菜单缓存。覆盖只保留 16 项“与锁定 feed 同版、仅换中文”的文件，24.10 / iStoreOS 时代的整应用实现已全部移除。
 - **CI 硬件审核**：`hw-audit.sh` 交叉核对 DTS ↔ 内核配置 ↔ 包集（RTL8367S / XPCS / adc-keys / 存储 / WiFi 豁免），缺关键项阻断构建。
+- **复位键驱动链双阶段守卫（fail-fast）**：25.12 上游未定义 `kmod-iio-rockchip-saradc` / `kmod-input-adc-keys`，由设备层 `device/kernel-modules/g68-iio-keys.mk` 补出包定义（强制 `CONFIG_ROCKCHIP_SARADC=m` + `CONFIG_KEYBOARD_ADC=m`）。`selftest.sh` 断言包定义锚点、DTS 正向（`KEY_RESTART`）/ 反向（禁 `KEY_F12`）与 config 必选；`verify-critical.sh` 的 `RESET_KEY` 两包清单在 defconfig 后的 `.config` 与最终 `packages.manifest` **各断言一次**，任一缺包即阻断构建 / 禁止发布。起因是 2026-11-28「config 有 `=y`、产物却漏驱动」事故：仅守 config 不足以保证刷入后复位键可用。
 
 ### 10.3 构建流水线
 
@@ -251,9 +265,9 @@ selftest / hw-audit ──► 静态自检 / 硬件级审核
 uboot-check ──► 只编译 u-boot + 长按复位进 MaskROM 三层断言
    ▼
 build ──► feed-pin 固定提交 → feed-sources 固定同名包来源
-          → defconfig → 关闭 ext4 → verify-critical config（含风格守卫）→ dep-guard
+          → defconfig → 关闭 ext4 → verify-critical config（网络 / RESET_KEY / 蜂窝 / SMSC / 风格）→ dep-guard
           → 全量编译 → 仅收集 squashfs → check-partition-table（4096 MiB）
-          → verify-network source/dts → verify-critical manifest → artifact → Release → 回写 upstream.lock
+          → verify-network source/dts → verify-critical manifest（网络 / RESET_KEY / 蜂窝 / SMSC / 风格）→ artifact → Release → 回写 upstream.lock
 ```
 
 | 作业 | 职责 |
@@ -261,7 +275,7 @@ build ──► feed-pin 固定提交 → feed-sources 固定同名包来源
 | `check-upstream` | 对比上游 commit 与 `upstream.lock`，决定是否构建 |
 | `prepare` | 应用设备层、补丁预检、静态自检、硬件审核、包集审计 |
 | `uboot-check` | 独立编译 u-boot，验证 MaskROM 链路（源码 / 投递 / 产物三层） |
-| `build` | 固定 feed、defconfig 归一化、依赖守卫、全量编译、产物校验、发布 Release、回写 `upstream.lock` |
+| `build` | 固定 feed、defconfig 归一化、依赖守卫、**RESET_KEY 双阶段守卫（config + manifest）**、全量编译、产物校验、发布 Release、回写 `upstream.lock` |
 
 触发方式：
 - `upstream-watch`：每小时比对上游 commit，一有更新立即触发全量构建发布（跟随上游的主力机制）。
@@ -280,7 +294,8 @@ configs/
 device/
   uboot/                  MaskROM overlay + static（dts/dtsi/defconfig）+ OVERLAY_BASE=2025.10
   kernel-patches/         910/911/913/914/915（按 v6.12.112 + 039-* 补丁栈重写）
-  kernel-dts/             rk3568-nsy-g68-plus.dts
+  kernel-dts/             rk3568-nsy-g68-plus.dts（recovery-key → KEY_RESTART）
+  kernel-modules/        g68-iio-keys.mk（25.12 补 SARADC / adc-keys 包定义）
   kernel-files/           RTL8367S 驱动 overlay（6 个 .c/.h）
   board.d/02_network_g68  VLAN: 0 1 2 3=LAN / 4=WAN / 6u@eth0 / 7u@eth1
   files/                  LuCI 菜单资产 + 中文覆盖 + uci-defaults（含 96-g68-fanchm-theme）
@@ -288,7 +303,7 @@ device/
 scripts/
   apply-device.sh         投递设备层（含 KERNEL_LOADADDR / 分区表 / 核心守卫）
   patch-preflight.sh      内核补丁预检（fuzz=0，40s 级）
-  verify-critical.sh      网络生命线 + 蜂窝 + SMSC + FCM + 风格 双阶段守卫
+  verify-critical.sh      网络生命线 + RESET_KEY(saradc/adc-keys) + 蜂窝 + SMSC + FCM + 风格 双阶段守卫
   verify-network.sh       910/913/915 生效守卫（source/dts）
   verify-maskrom.sh       长按复位进 MaskROM 三层守卫（含 board.c 调用点）
   check-partition-table.py  产物 MBR 分区表校验（4096 MiB rootfs_data）
@@ -309,7 +324,8 @@ scripts/
 6. 上游更新守卫挂载点不摘除，`feed-precedence.txt` 必须存在；
 7. 镜像分区 `rootfs_data` 标称 4096 MiB，产物级校验不得改成“容错跳过”；
 8. `DEVICE_DTS` 不带 `rockchip/` 前缀（上游 `DEVICE_DTS_DIR` 已含），三处（apply-device / build.yml 断言 / selftest）必须一致；
-9. `KERNEL_LOADADDR := 0x03000000` 显式赋值，防 `mkits.sh` 空 `-a/-e`。
+9. `KERNEL_LOADADDR := 0x03000000` 显式赋值，防 `mkits.sh` 空 `-a/-e`；
+10. **系统运行时复位键恢复出厂链路完整且不退化**：DTS 必须 `KEY_RESTART`（禁 `KEY_F12`）、设备层 `g68-iio-keys.mk` 必须投递、config 必选 `kmod-iio-rockchip-saradc` + `kmod-input-adc-keys`、**最终 `packages.manifest` 必须真的含这两个包**；`selftest.sh` 静态断言 + `verify-critical.sh` config/manifest 双阶段断言任一失配即 fail-fast。上游更新不得摘除守卫挂载点。
 
 ### 10.6 已修复的构建失败链（不得回退）
 
