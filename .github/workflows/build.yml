@@ -39,6 +39,15 @@ env:
   # rootfs_data 分区大小（MiB）：apply-device.sh 会把上游写死的 USERDATASIZE="2048"
   # 改成 USERDATASIZE="${ROOTFS_DATA_PARTSIZE:-4096}"，这里显式固定为 4096。
   ROOTFS_DATA_PARTSIZE: "4096"
+  # 独立单包仓库（以本地 package/ 方式引入，不进 feeds 全量索引）
+  # - luci-app-menusort  服务菜单排序（官方不提供，iiibeloved/luci-app-menusort）
+  # - luci-app-adguardhome  Docker 版 AdGuard Home（iiibeloved/luci-app-adguardhome，
+  #   v1.0.3+；kenzok8/small 里的是传统守护进程版，不用它）
+  PKG_MENUSORT_URL: https://github.com/iiibeloved/luci-app-menusort
+  PKG_ADGUARDHOME_URL: https://github.com/iiibeloved/luci-app-adguardhome
+  ADGUARDHOME_MIN_VERSION: "1.0.0"
+  MENUSORT_MIN_VERSION: "1.0.8"
+
 jobs:
   # ---------- 上游变更检查（定时/手动均可，push 时跳过）----------
   check-upstream:
@@ -361,6 +370,42 @@ jobs:
             done < <(grep -rl 'GOTOOLCHAIN=local' feeds/packages/lang/golang/ 2>/dev/null || true)
             [ "$n" -gt 0 ] || echo "::warning::未找到 GOTOOLCHAIN=local（golang 包结构可能变化）"
           )
+          # ----------------------------------------------------------------
+          # 注入 luci-app-menusort + luci-app-adguardhome（独立仓库单包，
+          # 不走 small feed，保证拿到 iiibeloved/luci-app-adguardhome
+          # Docker 版 v1.0.3+，而不是 small 源里的传统守护进程版）
+          # ----------------------------------------------------------------
+          rm -rf /tmp/menusort-src /tmp/adguardhome-src
+
+          if ! git clone --depth 1 "$PKG_MENUSORT_URL" /tmp/menusort-src; then
+            echo "::error::luci-app-menusort 拉取失败"
+            rm -rf package/luci-app-menusort /tmp/menusort-src
+            exit 1
+          fi
+          MK=/tmp/menusort-src/Makefile
+          VER=$(sed -n 's/^PKG_VERSION:=//p' "$MK" | head -n1 | tr -d '[:space:]')
+          REL=$(sed -n 's/^PKG_RELEASE:=//p' "$MK" | head -n1 | tr -d '[:space:]')
+          LOWEST=$(printf '%s\n%s\n' "$MENUSORT_MIN_VERSION" "$VER" | sort -V | head -n1)
+          [ "$LOWEST" = "$MENUSORT_MIN_VERSION" ] || { echo "::error::luci-app-menusort 版本回退: $VER < $MENUSORT_MIN_VERSION"; exit 1; }
+          mkdir -p package; rm -rf package/luci-app-menusort
+          cp -a /tmp/menusort-src/. package/luci-app-menusort/
+          rm -rf package/luci-app-menusort/.git package/luci-app-menusort/.github
+          echo "✅ luci-app-menusort ${VER}-r${REL} @$(git -C /tmp/menusort-src rev-parse --short=12 HEAD)"
+
+          if ! git clone --depth 1 "$PKG_ADGUARDHOME_URL" /tmp/adguardhome-src; then
+            echo "::error::luci-app-adguardhome 拉取失败"
+            rm -rf package/luci-app-adguardhome /tmp/adguardhome-src
+            exit 1
+          fi
+          MK=/tmp/adguardhome-src/Makefile
+          VER=$(sed -n 's/^PKG_VERSION:=//p' "$MK" | head -n1 | tr -d '[:space:]')
+          REL=$(sed -n 's/^PKG_RELEASE:=//p' "$MK" | head -n1 | tr -d '[:space:]')
+          LOWEST=$(printf '%s\n%s\n' "$ADGUARDHOME_MIN_VERSION" "$VER" | sort -V | head -n1)
+          [ "$LOWEST" = "$ADGUARDHOME_MIN_VERSION" ] || { echo "::error::luci-app-adguardhome 版本回退: $VER < $ADGUARDHOME_MIN_VERSION"; exit 1; }
+          mkdir -p package; rm -rf package/luci-app-adguardhome
+          cp -a /tmp/adguardhome-src/. package/luci-app-adguardhome/
+          rm -rf package/luci-app-adguardhome/.git package/luci-app-adguardhome/.github
+          echo "✅ luci-app-adguardhome ${VER}-r${REL} @$(git -C /tmp/adguardhome-src rev-parse --short=12 HEAD)"
           cp configs/g68-fanchm.config fanchmwrt/.config
           cd fanchmwrt
           make defconfig 2>&1 | tail -20
