@@ -377,28 +377,28 @@ jobs:
 
           if ! git clone --depth 1 "$PKG_MENUSORT_URL" /tmp/menusort-src; then
             echo "::error::luci-app-menusort 拉取失败"
-            rm -rf istoreos/package/luci-app-menusort /tmp/menusort-src
+            rm -rf package/luci-app-menusort /tmp/menusort-src
             exit 1
           fi
           MK=/tmp/menusort-src/Makefile
           VER=$(sed -n 's/^PKG_VERSION:=//p' "$MK" | head -n1 | tr -d '[:space:]')
           REL=$(sed -n 's/^PKG_RELEASE:=//p' "$MK" | head -n1 | tr -d '[:space:]')
-          mkdir -p istoreos/package; rm -rf istoreos/package/luci-app-menusort
-          cp -a /tmp/menusort-src/. istoreos/package/luci-app-menusort/
-          rm -rf istoreos/package/luci-app-menusort/.git istoreos/package/luci-app-menusort/.github
+          mkdir -p package; rm -rf package/luci-app-menusort
+          cp -a /tmp/menusort-src/. package/luci-app-menusort/
+          rm -rf package/luci-app-menusort/.git package/luci-app-menusort/.github
           echo "✅ luci-app-menusort ${VER}-r${REL} @$(git -C /tmp/menusort-src rev-parse --short=12 HEAD)"
 
           if ! git clone --depth 1 "$PKG_ADGUARDHOME_URL" /tmp/adguardhome-src; then
             echo "::error::luci-app-adguardhome 拉取失败"
-            rm -rf istoreos/package/luci-app-adguardhome /tmp/adguardhome-src
+            rm -rf package/luci-app-adguardhome /tmp/adguardhome-src
             exit 1
           fi
           MK=/tmp/adguardhome-src/Makefile
           VER=$(sed -n 's/^PKG_VERSION:=//p' "$MK" | head -n1 | tr -d '[:space:]')
           REL=$(sed -n 's/^PKG_RELEASE:=//p' "$MK" | head -n1 | tr -d '[:space:]')
-          mkdir -p istoreos/package; rm -rf istoreos/package/luci-app-adguardhome
-          cp -a /tmp/adguardhome-src/. istoreos/package/luci-app-adguardhome/
-          rm -rf istoreos/package/luci-app-adguardhome/.git istoreos/package/luci-app-adguardhome/.github
+          mkdir -p package; rm -rf package/luci-app-adguardhome
+          cp -a /tmp/adguardhome-src/. package/luci-app-adguardhome/
+          rm -rf package/luci-app-adguardhome/.git package/luci-app-adguardhome/.github
           echo "✅ luci-app-adguardhome ${VER}-r${REL} @$(git -C /tmp/adguardhome-src rev-parse --short=12 HEAD)"
           cp configs/g68-fanchm.config fanchmwrt/.config
           cd fanchmwrt
