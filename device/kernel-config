@@ -8,3 +8,12 @@ CONFIG_SWCONFIG=m
 # CONFIG_SWCONFIG_LEDS is not set
 CONFIG_RTL8366_SMI=m
 CONFIG_RTL8367B_PHY=m
+
+# --- 电源灯双频反馈依赖（2026-11-29，跟随上游不得摘除）---
+# /etc/rc.button/reset 用 /sys/class/leds/led-power 的 timer / default-on
+# 两个内建 trigger 表达「慢闪=重启 / 快闪=恢复出厂」。上游 generic config
+# 若把它们关掉，脚本会静默降级成「无任何可视反馈」（reboot/firstboot 仍
+# 正常，但用户看不见），因此这里显式置 y，并由 selftest.sh 锁死。
+CONFIG_LEDS_TRIGGERS=y
+CONFIG_LEDS_TRIGGER_TIMER=y
+CONFIG_LEDS_TRIGGER_DEFAULT_ON=y

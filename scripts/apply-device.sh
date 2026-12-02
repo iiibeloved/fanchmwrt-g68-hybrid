@@ -126,27 +126,50 @@ define Device/nsy_g68-plus
   DEVICE_VENDOR := NSY
   DEVICE_MODEL := G68-PLUS
   SOC := rk3568
-  DEVICE_DTS := rockchip/rk3568-nsy-g68-plus
+  # 6.12 image/Default 的 KERNEL_LOADADDR 为空，必须显式继承 rk3568 基类值；
+  # 否则 Build/fit 传给 mkits.sh 的 -a/-e 均为空，mkits.sh 直接 usage + exit 1。
+  KERNEL_LOADADDR := 0x03000000
+  DEVICE_DTS := rk3568-nsy-g68-plus
   UBOOT_DEVICE_NAME := nsy-g68-plus-rk3568
 endef
 TARGET_DEVICES += nsy_g68-plus
 IMGBLOCK
 	say "image/armv8.mk: 已追加 Device/nsy_g68-plus"
+else
+	# 历史版本创建的 Device 块缺 KERNEL_LOADADDR；幂等补回，避免同一根因复现。
+	if ! sed -n '/^define Device\/nsy_g68-plus/,/^endef/p' "$IMG" | grep -q 'KERNEL_LOADADDR'; then
+		sed -i '/^define Device\/nsy_g68-plus/,/^endef/s/^  SOC := rk3568$/  SOC := rk3568\n  KERNEL_LOADADDR := 0x03000000/' "$IMG"
+		grep -q 'KERNEL_LOADADDR := 0x03000000' "$IMG" \
+			|| die "KERNEL_LOADADDR 幂等补回失败（armv8.mk 结构变化）"
+		say "image/armv8.mk: 已补回 KERNEL_LOADADDR（历史 Device 块修复）"
+	fi
 fi
 
-# ---------- 7) gen_image_generic.sh：rootfs_data 默认 4096 MiB ----------
+# ---------- 7) gen_image_generic.sh：补回 4096 MiB rootfs_data 分区 ----------
+# 24.10 上游脚本有 USERDATASIZE="2048"，改成 4096 即可；25.12 上游（实测
+# fanchmwrt-25.12.6）把该变量和第三个分区一起删了：pine64-img 只给 ptgen
+# 传 kernel/rootfs 两组 -t/-p，镜像 MBR 只有 2 个分区。
+# 但 squashfs 固件必须有一块独立 rootfs_data 才能保存 overlay/配置；
+# build.yml 的 check-partition-table.py 也按 4096 MiB 校验产物，
+# 不补分区会在「编译成功后的收集产物步骤」必然失败（此前构建均未跑到该步）。
 GEN="$ROOT/scripts/gen_image_generic.sh"
 [ -f "$GEN" ] || die "找不到 $GEN"
-if ! grep -q 'ROOTFS_DATA_PARTSIZE' "$GEN"; then
-	if grep -q '^USERDATASIZE="2048"$' "$GEN"; then
-		sed -i 's/^USERDATASIZE="2048"$/USERDATASIZE="${ROOTFS_DATA_PARTSIZE:-4096}"/' "$GEN"
-		say "gen_image_generic.sh: rootfs_data 默认 4096 MiB"
-	else
-		# 25.12 上游脚本结构变化（无 USERDATASIZE="2048" 锚点）。
-		# 分区大小已由 config 的 CONFIG_TARGET_ROOTFS_PARTSIZE 控制，
-		# 此项非网络/MaskROM 生命线，容错跳过，不影响功能。
-		say "警告: gen_image_generic.sh 无 USERDATASIZE 锚点（25.12 结构变化），跳过 rootfs_data 调整"
-	fi
+if grep -q 'USERDATASIZE:-4096' "$GEN"; then
+	say "gen_image_generic.sh: rootfs_data 分区已补齐（4096 MiB，跳过）"
+elif grep -q '^USERDATASIZE="2048"$' "$GEN"; then
+	sed -i 's/^USERDATASIZE="2048"$/USERDATASIZE="${ROOTFS_DATA_PARTSIZE:-4096}"/' "$GEN"
+	grep -q 'ROOTFS_DATA_PARTSIZE:-4096' "$GEN" \
+		|| die "gen_image_generic.sh: USERDATASIZE 改写失败"
+	say "gen_image_generic.sh: USERDATASIZE 2048 -> 4096 MiB"
+elif grep -Fq -- '-t "${ROOTFSPARTTYPE}" -p "${ROOTFSSIZE}m"' "$GEN"; then
+	# 在 rootfs 之后追加第三块分区；ptgen 多返回一组 offset/size，
+	# 脚本只取 $1~$4（kernel/rootfs），因此后续 dd 寻址不受影响。
+	sed -i 's|-t "${ROOTFSPARTTYPE}" -p "${ROOTFSSIZE}m"|-t "${ROOTFSPARTTYPE}" -p "${ROOTFSSIZE}m" -t "${ROOTFSPARTTYPE}" -p "${USERDATASIZE:-4096}m"|' "$GEN"
+	grep -Fq -- '-p "${USERDATASIZE:-4096}m"' "$GEN" \
+		|| die "gen_image_generic.sh: rootfs_data 分区插入失败（结构变化）"
+	say "gen_image_generic.sh: 已补第三块 rootfs_data 分区（默认 4096 MiB，MBR 标称）"
+else
+	die "gen_image_generic.sh: 找不到 USERDATASIZE 或 ptgen 分区锚点，无法保证 rootfs_data 4096 MiB（产物校验会失败）"
 fi
 
 # ---------- 7.5) 自定义 files/（菜单资产 / uci-defaults / 中文覆盖数据）----------
@@ -195,6 +218,22 @@ if [ -f "$NETDEV_MK" ] && grep -q 'CONFIG_SWCONFIG_LEDS=y' "$NETDEV_MK"; then
 	say "netdevices.mk: 已关闭 CONFIG_SWCONFIG_LEDS（kernel swconfig_leds -Werror 规避（6.12 按需））"
 fi
 
+# ---------- 7.545) 复位键驱动链内核包（SARADC + adc-keys）----------
+# 上游 FanchmWrt 25.12 的 modules/iio.mk、modules/input.mk 都不定义这两个包，
+# 只在 configs/ 写 =y 会被 make defconfig 静默丢弃，镜像里既没有
+# rockchip_saradc.ko 也没有 adc-keys.ko，DTS 的 io-channels 永远 deferred probe。
+# 设备层补齐包定义并投递到 modules/*.mk（package/kernel/linux/Makefile 会 wildcard 载入），
+# 使产物 manifest 中确实出现 kmod-iio-rockchip-saradc + kmod-input-adc-keys。
+if [ -f "$DEV/kernel-modules/g68-iio-keys.mk" ]; then
+	mkdir -p "$ROOT/package/kernel/linux/modules"
+	cp -f "$DEV/kernel-modules/g68-iio-keys.mk" "$ROOT/package/kernel/linux/modules/g68-iio-keys.mk"
+	cmp -s "$DEV/kernel-modules/g68-iio-keys.mk" "$ROOT/package/kernel/linux/modules/g68-iio-keys.mk" \
+		|| die "复位键驱动链内核包投递失败"
+	say "内核模块包已投递: package/kernel/linux/modules/g68-iio-keys.mk（SARADC + adc-keys）"
+else
+	die "缺少 device/kernel-modules/g68-iio-keys.mk（复位键驱动链将在 defconfig 阶段丢失）"
+fi
+
 # ---------- 7.55) 中文覆盖数据（按已安装应用条件投递）----------
 if [ -d "$DEV/i18n-overlay" ]; then
 	mkdir -p "$ROOT/files/usr/share/g68/i18n-overlay"
@@ -227,6 +266,89 @@ if ! grep -q '^src-git small ' "$FCL"; then
 else
 	say "feeds.conf: small 源已存在"
 fi
+
+
+# ---------- 7.8) 服务菜单排序应用 luci-app-menusort（独立仓库单包）----------
+# LuCI 服务菜单默认按英文 A-Z 排，中文界面下看起来杂乱。本包提供按
+# 「英文名 A-Z → 中文名拼音」一键排序（/usr/bin/menusort），架构 all，
+# 仅依赖 luci-base；与 standalone 固件保持一致。overlay-only 仓库没有
+# 完整源码树，构建开始时把该包 clone 进上游 package/ 即可被 config 选中。
+MENUDIR="$ROOT/package/luci-app-menusort"
+if [ -f "$MENUDIR/Makefile" ] && grep -q 'PKG_NAME:=luci-app-menusort' "$MENUDIR/Makefile"; then
+	say "menusort 已存在（$MENUDIR），跳过 clone"
+	MENU_COMMIT=$(git ls-remote "https://github.com/iiibeloved/luci-app-menusort" HEAD 2>/dev/null | cut -f1 | cut -c1-12 || true)
+else
+	rm -rf "$MENUDIR"
+	if git clone --depth 1 "https://github.com/iiibeloved/luci-app-menusort" "$MENUDIR"; then
+		MENU_COMMIT=$(git -C "$MENUDIR" rev-parse --short=12 HEAD)
+		rm -rf "$MENUDIR/.git" "$MENUDIR/.github"
+		say "menusort 已投递到 package/luci-app-menusort"
+	else
+		rm -rf "$MENUDIR"
+		die "menusort 克隆失败——服务菜单排序能力不可缺失"
+	fi
+fi
+
+
+
+# ---------- 7.9) AdGuard Home 管理应用 luci-app-adguardhome（独立仓库单包）----------
+# LuCI 服务菜单管理 Docker 版 AdGuard Home：安装插件仅添加菜单，进入页面
+# 配置目录并点击「安装」后才真正拉取镜像部署容器（与 Home Assistant 一致）。
+# overlay-only 仓库没有完整源码树，构建开始时 clone 进上游 package/ 即可被 config 选中。
+AGHDIR="$ROOT/package/luci-app-adguardhome"
+if [ -f "$AGHDIR/Makefile" ] && grep -q 'PKG_NAME:=luci-app-adguardhome' "$AGHDIR/Makefile"; then
+	say "adguardhome 已存在（$AGHDIR），跳过 clone"
+	AGH_COMMIT=$(git ls-remote "https://github.com/iiibeloved/luci-app-adguardhome" HEAD 2>/dev/null | cut -f1 | cut -c1-12 || true)
+else
+	rm -rf "$AGHDIR"
+	if git clone --depth 1 "https://github.com/iiibeloved/luci-app-adguardhome" "$AGHDIR"; then
+		AGH_COMMIT=$(git -C "$AGHDIR" rev-parse --short=12 HEAD)
+		rm -rf "$AGHDIR/.git" "$AGHDIR/.github"
+		say "adguardhome 已投递到 package/luci-app-adguardhome"
+	else
+		rm -rf "$AGHDIR"
+		die "adguardhome 克隆失败——AdGuard Home 服务菜单不可缺失"
+	fi
+fi
+
+# ---------- 7.10) 内置独立仓库应用版本守卫 + 构建时版本记录 ----------
+# 两个单包仓库每次构建都实时拉取 main 最新版，版本是动态的：这里从实际投递的
+# Makefile 读出版本，做最低版本守卫（回退即终止），并记录版本与源码 commit。
+# 结果写入 files/etc/g68-app-versions 随固件发布，Release 说明再从这里取用。
+MENUSORT_MIN_VERSION=1.0.8
+ADGUARDHOME_MIN_VERSION=1.0.0
+
+g68_pkg_field() {
+	sed -n "s/^$2:=//p" "$1/Makefile" 2>/dev/null | head -n1 | tr -d '[:space:]'
+}
+
+g68_version_guard() {
+	# $1=包名 $2=包目录 $3=最低版本
+	V=$(g68_pkg_field "$2" PKG_VERSION)
+	R=$(g68_pkg_field "$2" PKG_RELEASE)
+	[ -n "$V" ] && printf '%s' "$V" | grep -Eq '^[0-9]+(\.[0-9]+){1,3}$' \
+		|| die "$1 Makefile 缺少合法 PKG_VERSION（读到: '$V'）"
+	[ -n "$R" ] && printf '%s' "$R" | grep -Eq '^[0-9]+$' \
+		|| die "$1 Makefile 缺少合法 PKG_RELEASE（读到: '$R'）"
+	LOWEST=$(printf '%s\n%s\n' "$3" "$V" | sort -V | head -n1)
+	[ "$LOWEST" = "$3" ] || die "$1 版本回退: $V < 最低要求 $3"
+	G68_VER="${V}-r${R}"
+}
+
+g68_version_guard luci-app-menusort "$MENUDIR" "$MENUSORT_MIN_VERSION"
+MENUSORT_VERSION="$G68_VER"
+g68_version_guard luci-app-adguardhome "$AGHDIR" "$ADGUARDHOME_MIN_VERSION"
+ADGUARDHOME_VERSION="$G68_VER"
+
+mkdir -p "$ROOT/files/etc"
+{
+	echo "# G68 内置独立仓库应用版本（构建时生成，勿手工编辑）"
+	echo "MENUSORT_VERSION=$MENUSORT_VERSION"
+	echo "MENUSORT_COMMIT=${MENU_COMMIT:-unknown}"
+	echo "ADGUARDHOME_VERSION=$ADGUARDHOME_VERSION"
+	echo "ADGUARDHOME_COMMIT=${AGH_COMMIT:-unknown}"
+} > "$ROOT/files/etc/g68-app-versions"
+say "内置应用版本: menusort $MENUSORT_VERSION / adguardhome $ADGUARDHOME_VERSION（已写入 files/etc/g68-app-versions）"
 
 # ---------- 8) 核心功能守卫 ----------
 sh "$HERE/scripts/verify-maskrom.sh" "$ROOT" || die "长按 Reset→MaskROM 核心功能校验失败"

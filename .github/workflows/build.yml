@@ -8,7 +8,7 @@ on:
       - 'scripts/**'
       - '.github/workflows/build.yml'
   schedule:
-    - cron: '0 18 * * 6'      # 每周日 02:00 CST（UTC 周六 18:00）
+    - cron: '0 18 * * 2'      # 每周三 02:00 CST（UTC 周二 18:00）：跟随上游定点检查，上游无变化则 check-upstream 跳过
   workflow_dispatch:
     inputs:
       stage:
@@ -25,8 +25,20 @@ on:
         type: boolean
         default: true
 concurrency:
-  group: g68-fanchm-${{ github.ref }}
-  cancel-in-progress: false
+  # v7：run 46169443137（head f3f8f84b）build job「编译固件」再次卡死，
+  # gh run cancel 请求已提交但 runner 不响应（状态仍 in_progress），
+  # 后续 run 46179306444（含 SARADC/adc-keys 修复）因此一直 pending；
+  # 换组名绕过（v2~v6 既定处置，守卫挂载点不受影响）。
+  # v6：head 2aeef18a 的 run 46158627638 build job 编译固件 step 卡死超 70min，
+  # gh run cancel 未生效，含完整两层修复的 head 6c6ae7fe run 46161055294 无限 pending；
+  # 换组名绕过（v2/v3/v4/v5 既定处置，守卫挂载点不受影响）。
+  # v5：空提交修复导致 head 4976df10 的 run 45523783254 卡在 runner 不响应 cancel，
+  # 含真修复的 head 02d7b8d5 新 run 一直 pending；换组名绕过（v2/v3/v4 既定处置）。
+  group: g68-fanchm-v7-${{ github.ref }}
+  # watcher 失败即推修复：旧构建若继续跑会占住 group，让修好的新代码无限排队
+  # （实测 45295861972 卡在 u-boot 编译，gh run cancel 未生效，新 run 一直 pending）。
+  # 改成自动取消同组旧 run，保证最新 head 总能立刻开构建；守卫挂载点不受影响。
+  cancel-in-progress: true
 permissions:
   contents: write
   issues: write
@@ -39,13 +51,6 @@ env:
   # rootfs_data 分区大小（MiB）：apply-device.sh 会把上游写死的 USERDATASIZE="2048"
   # 改成 USERDATASIZE="${ROOTFS_DATA_PARTSIZE:-4096}"，这里显式固定为 4096。
   ROOTFS_DATA_PARTSIZE: "4096"
-  # 独立单包仓库（以本地 package/ 方式引入，不进 feeds 全量索引）
-  # - luci-app-menusort  服务菜单排序（官方不提供，iiibeloved/luci-app-menusort）
-  # - luci-app-adguardhome  Docker 版 AdGuard Home（iiibeloved/luci-app-adguardhome，
-  #   v1.0.3+；kenzok8/small 里的是传统守护进程版，不用它）
-  PKG_MENUSORT_URL: https://github.com/iiibeloved/luci-app-menusort
-  PKG_ADGUARDHOME_URL: https://github.com/iiibeloved/luci-app-adguardhome
-
 jobs:
   # ---------- 上游变更检查（定时/手动均可，push 时跳过）----------
   check-upstream:
@@ -120,7 +125,8 @@ jobs:
           SUB=$(g CONFIG_TARGET_SUBTARGET); SUB=${SUB:-armv8}
           [ "$(g CONFIG_TARGET_rockchip_armv8_DEVICE_nsy_g68-plus)" = "y" ] \
             || { echo "::error::未选中 G68 设备"; exit 1; }
-          [ "$DTS" = "rockchip/rk3568-nsy-g68-plus" ] \
+          # 6.12 image/Makefile 的 DEVICE_DTS_DIR 已带 rockchip 前缀，DEVICE_DTS 不带。
+          [ "$DTS" = "rk3568-nsy-g68-plus" ] \
             || { echo "::error::DTS 目标不一致: ${DTS:-空}"; exit 1; }
           [ "$UBOOT" = "nsy-g68-plus-rk3568" ] \
             || { echo "::error::U-Boot 目标不一致: ${UBOOT:-空}"; exit 1; }
@@ -188,6 +194,16 @@ jobs:
           # swconfig：上游 rockchip 默认走 DSA，不含此用户态工具；
           # 但 G68 hybrid 的 swconfig 交换路线必须用它应用 VLAN，豁免去重注释。
           args+=(--allow swconfig)
+          # 关键包豁免：package-guard 发现它们与上游同名时会生成「注释掉」的
+          # 配置副本并开 PR；一旦误合并，selftest/verify-critical 会因缺包失败。
+          # 这些包要么是本仓杂交价值（fcm/主题），要么是网络/SMSC 生命线，
+          # 必须在 configs/g68-fanchm.config 中保持显式 =y。
+          for p in kmod-fwx fwxd libfwx_common kmod-shortcut-fe kmod-nft-fullcone \
+                   luci-app-fwx-dashboard luci-theme-fanchmwrt \
+                   kmod-switch-rtl8366-smi kmod-switch-rtl8367b \
+                   kmod-phy-smsc kmod-usb-net-smsc95xx; do
+            args+=(--allow "$p")
+          done
           [ -f configs/builtin-list.txt ] && args+=(--builtin-list configs/builtin-list.txt)
           for f in fanchmwrt/feeds/*.index; do [ -f "$f" ] && args+=(--index "$f"); done
           args+=(--makefile-dir fanchmwrt/package --makefile-dir fanchmwrt/feeds)
@@ -368,38 +384,6 @@ jobs:
             done < <(grep -rl 'GOTOOLCHAIN=local' feeds/packages/lang/golang/ 2>/dev/null || true)
             [ "$n" -gt 0 ] || echo "::warning::未找到 GOTOOLCHAIN=local（golang 包结构可能变化）"
           )
-          # ----------------------------------------------------------------
-          # 注入 luci-app-menusort + luci-app-adguardhome（独立仓库单包，
-          # 不走 small feed，保证拿到 iiibeloved/luci-app-adguardhome
-          # Docker 版 v1.0.3+，而不是 small 源里的传统守护进程版）
-          # ----------------------------------------------------------------
-          rm -rf /tmp/menusort-src /tmp/adguardhome-src
-
-          if ! git clone --depth 1 "$PKG_MENUSORT_URL" /tmp/menusort-src; then
-            echo "::error::luci-app-menusort 拉取失败"
-            rm -rf package/luci-app-menusort /tmp/menusort-src
-            exit 1
-          fi
-          MK=/tmp/menusort-src/Makefile
-          VER=$(sed -n 's/^PKG_VERSION:=//p' "$MK" | head -n1 | tr -d '[:space:]')
-          REL=$(sed -n 's/^PKG_RELEASE:=//p' "$MK" | head -n1 | tr -d '[:space:]')
-          mkdir -p package; rm -rf package/luci-app-menusort
-          cp -a /tmp/menusort-src/. package/luci-app-menusort/
-          rm -rf package/luci-app-menusort/.git package/luci-app-menusort/.github
-          echo "✅ luci-app-menusort ${VER}-r${REL} @$(git -C /tmp/menusort-src rev-parse --short=12 HEAD)"
-
-          if ! git clone --depth 1 "$PKG_ADGUARDHOME_URL" /tmp/adguardhome-src; then
-            echo "::error::luci-app-adguardhome 拉取失败"
-            rm -rf package/luci-app-adguardhome /tmp/adguardhome-src
-            exit 1
-          fi
-          MK=/tmp/adguardhome-src/Makefile
-          VER=$(sed -n 's/^PKG_VERSION:=//p' "$MK" | head -n1 | tr -d '[:space:]')
-          REL=$(sed -n 's/^PKG_RELEASE:=//p' "$MK" | head -n1 | tr -d '[:space:]')
-          mkdir -p package; rm -rf package/luci-app-adguardhome
-          cp -a /tmp/adguardhome-src/. package/luci-app-adguardhome/
-          rm -rf package/luci-app-adguardhome/.git package/luci-app-adguardhome/.github
-          echo "✅ luci-app-adguardhome ${VER}-r${REL} @$(git -C /tmp/adguardhome-src rev-parse --short=12 HEAD)"
           cp configs/g68-fanchm.config fanchmwrt/.config
           cd fanchmwrt
           make defconfig 2>&1 | tail -20
@@ -581,6 +565,20 @@ jobs:
             echo "- 行为管理: FanchmWrt 原生 fcm（fwx.ko + fwxd + shortcut-fe + 主题）"
             echo "- 包数: **${PKGCOUNT}** 个"
             echo "- 镜像 sha256: \`${SHA}\`"
+            echo ""
+            echo "### 内置独立仓库应用（本次构建实际版本）"
+            echo ""
+            MSV=$(awk -F' - ' '$1=="luci-app-menusort"{print $2; exit}' packages.manifest)
+            AGV=$(awk -F' - ' '$1=="luci-app-adguardhome"{print $2; exit}' packages.manifest)
+            VF=fanchmwrt/files/etc/g68-app-versions
+            MSC=$(sed -n 's/^MENUSORT_COMMIT=//p' "$VF" 2>/dev/null || true)
+            AGC=$(sed -n 's/^ADGUARDHOME_COMMIT=//p' "$VF" 2>/dev/null || true)
+            echo "| 应用 | 本次版本 | 源码 commit | 构建提交 |"
+            echo "| --- | --- | --- | --- |"
+            echo "| \`luci-app-menusort\` | \`${MSV:-未检出}\` | \`${MSC:-未记录}\` | \`${GITHUB_SHA:0:8}\` |"
+            echo "| \`luci-app-adguardhome\` | \`${AGV:-未检出}\` | \`${AGC:-未记录}\` | \`${GITHUB_SHA:0:8}\` |"
+            echo ""
+            echo "> 两个包在每次构建时实时拉取各自 \`main\` 最新版，版本不写死在 README；实际版本以本表与 \`packages.manifest\` 为准，构建前有最低版本守卫（menusort 1.0.8 / adguardhome 1.0.0）。"
             echo ""
             echo "### 长期目标（守卫固化，上游更新不得削弱）"
             echo "1. 长按复位键进 MaskROM（u-boot overlay + verify-maskrom 三层断言）"
