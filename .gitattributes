@@ -1,0 +1,35 @@
+# LF 强制策略（只约束本仓库维护的路径，不改动上游源码树的历史 CRLF 文件）
+# 1) git 自动识别文本；2) 下列路径在 index 与所有平台 checkout 均为 LF。
+* text=auto
+
+.gitattributes text eol=lf
+README.md text eol=lf
+docs/*.md text eol=lf
+docs/baseline.sha256 text eol=lf
+feeds.lock text eol=lf
+configs/*.config text eol=lf
+defconfig/*.config text eol=lf
+scripts/*.sh text eol=lf
+scripts/*.py text eol=lf
+.github/workflows/*.yml text eol=lf
+device/** text eol=lf
+files/** text eol=lf
+
+# 二进制文件禁止换行转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.gz binary
+*.zip binary
+*.bin binary
+*.ipk binary
+*.o binary
+*.so binary
+*.elf binary
+*.db binary
+*.ttf binary
+*.woff binary
+*.woff2 binary
