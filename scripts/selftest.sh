@@ -513,7 +513,7 @@ grep -qx 'CONFIG_PACKAGE_luci-app-opkg=y' "$CFG" \
 # 上游若关掉符号，脚本会静默降级成「按压无可视反馈」（动作本身仍正常），
 # 属于不可接受的退化；device/kernel-config 由 apply-device.sh 追加到
 # 目标内核 config，因此这里同时锁死「符号已声明」与「投递链路存在」。
-echo "== 15. 电源灯 trigger 内核符号守卫 =="
+echo "== 17. 电源灯 trigger 内核符号守卫 =="
 KC="$HERE/device/kernel-config"
 [ -s "$KC" ] && ok "device/kernel-config 存在" \
 	|| bad "缺 device/kernel-config（LED trigger 无法固化）"
@@ -527,7 +527,7 @@ grep -q 'cat "$DEV/kernel-config"' "$HERE/scripts/apply-device.sh" \
 	|| bad "apply-device.sh 未投递 kernel-config（符号不会生效）"
 
 
-echo "== 16. 服务菜单排序应用 menusort 守卫 =="
+echo "== 18. 服务菜单排序应用 menusort 守卫 =="
 grep -qx 'CONFIG_PACKAGE_luci-app-menusort=y' "$CFG" \
 	&& ok "已选 luci-app-menusort（服务菜单中英排序）" \
 	|| bad "缺少 luci-app-menusort（服务菜单将保持默认乱序）"
@@ -535,7 +535,7 @@ grep -q 'git clone --depth 1.*luci-app-menusort' "$HERE/scripts/apply-device.sh"
 	&& ok "apply-device.sh 会投递 menusort 源码包" \
 	|| bad "apply-device.sh 未投递 menusort（config 项会被丢弃）"
 
-echo "== 17. AdGuard Home 管理应用与内置应用版本记录守卫 =="
+echo "== 19. AdGuard Home 管理应用与内置应用版本记录守卫 =="
 grep -qx 'CONFIG_PACKAGE_luci-app-adguardhome=y' "$CFG" \
 	&& ok "已选 luci-app-adguardhome（AdGuard Home 服务菜单）" \
 	|| bad "缺少 luci-app-adguardhome（服务菜单将没有 AdGuard Home）"
@@ -552,6 +552,17 @@ grep -q 'files/etc/g68-app-versions' "$HERE/scripts/apply-device.sh" \
 grep -q '内置独立仓库应用' "$HERE/.github/workflows/build.yml" \
 	&& ok "Release 说明会动态记录两个应用版本与 commit" \
 	|| bad "Release 说明缺少版本记录（版本无法在 Release 页面追溯）"
+
+echo "== 20. 内置应用必须拉 latest（禁止版本钉死）=="
+if grep -qE 'git (clone|checkout)[^#]*(--branch|--tag)|git checkout[^#]*v[0-9]' "$HERE/scripts/apply-device.sh"; then
+	bad "发现固定分支/标签/版本的拉取命令（可能不是 latest）"
+else
+	ok "没有固定版本拉取；每次 clone 默认分支 HEAD（latest）"
+fi
+grep -q 'rm -rf "$MENUDIR"' "$HERE/scripts/apply-device.sh" \
+	&& grep -q 'rm -rf "$AGHDIR"' "$HERE/scripts/apply-device.sh" \
+	&& ok "每次构建强制覆盖同名包，避免旧版本残留" \
+	|| bad "存在跳过克隆/复用旧包的路径，无法保证 latest"
 
 if [ "$FAIL" -gt 0 ]; then
 	echo "自检失败：$FAIL 项"

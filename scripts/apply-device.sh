@@ -273,20 +273,17 @@ fi
 # 「英文名 A-Z → 中文名拼音」一键排序（/usr/bin/menusort），架构 all，
 # 仅依赖 luci-base；与 standalone 固件保持一致。overlay-only 仓库没有
 # 完整源码树，构建开始时把该包 clone 进上游 package/ 即可被 config 选中。
+# 拉取策略：每次构建强制 clone 默认分支 HEAD（latest），不指定固定分支或标签；
+# 也不复用上游源码树里可能存在的同名包，避免旧版本残留导致固件不是最新版。
 MENUDIR="$ROOT/package/luci-app-menusort"
-if [ -f "$MENUDIR/Makefile" ] && grep -q 'PKG_NAME:=luci-app-menusort' "$MENUDIR/Makefile"; then
-	say "menusort 已存在（$MENUDIR），跳过 clone"
-	MENU_COMMIT=$(git ls-remote "https://github.com/iiibeloved/luci-app-menusort" HEAD 2>/dev/null | cut -f1 | cut -c1-12 || true)
+rm -rf "$MENUDIR"
+if git clone --depth 1 "https://github.com/iiibeloved/luci-app-menusort" "$MENUDIR"; then
+	MENU_COMMIT=$(git -C "$MENUDIR" rev-parse --short=12 HEAD)
+	rm -rf "$MENUDIR/.git" "$MENUDIR/.github"
+	say "menusort 已投递 latest（$MENU_COMMIT）到 package/luci-app-menusort"
 else
 	rm -rf "$MENUDIR"
-	if git clone --depth 1 "https://github.com/iiibeloved/luci-app-menusort" "$MENUDIR"; then
-		MENU_COMMIT=$(git -C "$MENUDIR" rev-parse --short=12 HEAD)
-		rm -rf "$MENUDIR/.git" "$MENUDIR/.github"
-		say "menusort 已投递到 package/luci-app-menusort"
-	else
-		rm -rf "$MENUDIR"
-		die "menusort 克隆失败——服务菜单排序能力不可缺失"
-	fi
+	die "menusort 克隆失败——服务菜单排序能力不可缺失"
 fi
 
 
@@ -295,25 +292,22 @@ fi
 # LuCI 服务菜单管理 Docker 版 AdGuard Home：安装插件仅添加菜单，进入页面
 # 配置目录并点击「安装」后才真正拉取镜像部署容器（与 Home Assistant 一致）。
 # overlay-only 仓库没有完整源码树，构建开始时 clone 进上游 package/ 即可被 config 选中。
+# 与 menusort 相同：每次强制 clone 默认分支 HEAD（latest），不固定版本、不复用旧包。
 AGHDIR="$ROOT/package/luci-app-adguardhome"
-if [ -f "$AGHDIR/Makefile" ] && grep -q 'PKG_NAME:=luci-app-adguardhome' "$AGHDIR/Makefile"; then
-	say "adguardhome 已存在（$AGHDIR），跳过 clone"
-	AGH_COMMIT=$(git ls-remote "https://github.com/iiibeloved/luci-app-adguardhome" HEAD 2>/dev/null | cut -f1 | cut -c1-12 || true)
+rm -rf "$AGHDIR"
+if git clone --depth 1 "https://github.com/iiibeloved/luci-app-adguardhome" "$AGHDIR"; then
+	AGH_COMMIT=$(git -C "$AGHDIR" rev-parse --short=12 HEAD)
+	rm -rf "$AGHDIR/.git" "$AGHDIR/.github"
+	say "adguardhome 已投递 latest（$AGH_COMMIT）到 package/luci-app-adguardhome"
 else
 	rm -rf "$AGHDIR"
-	if git clone --depth 1 "https://github.com/iiibeloved/luci-app-adguardhome" "$AGHDIR"; then
-		AGH_COMMIT=$(git -C "$AGHDIR" rev-parse --short=12 HEAD)
-		rm -rf "$AGHDIR/.git" "$AGHDIR/.github"
-		say "adguardhome 已投递到 package/luci-app-adguardhome"
-	else
-		rm -rf "$AGHDIR"
-		die "adguardhome 克隆失败——AdGuard Home 服务菜单不可缺失"
-	fi
+	die "adguardhome 克隆失败——AdGuard Home 服务菜单不可缺失"
 fi
 
 # ---------- 7.10) 内置独立仓库应用版本守卫 + 构建时版本记录 ----------
-# 两个单包仓库每次构建都实时拉取 main 最新版，版本是动态的：这里从实际投递的
-# Makefile 读出版本，做最低版本守卫（回退即终止），并记录版本与源码 commit。
+# 两个单包仓库每次构建都强制拉取默认分支 HEAD（latest），版本是动态的：
+# 这里从实际投递的 Makefile 读出版本，做最低版本守卫（仅防回退，不固定拉取版本，
+# 任意更高版本均放行），并记录版本与源码 commit。
 # 结果写入 files/etc/g68-app-versions 随固件发布，Release 说明再从这里取用。
 MENUSORT_MIN_VERSION=1.0.8
 ADGUARDHOME_MIN_VERSION=1.0.0
