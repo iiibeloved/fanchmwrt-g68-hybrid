@@ -542,10 +542,11 @@ grep -qx 'CONFIG_PACKAGE_luci-app-adguardhome=y' "$CFG" \
 grep -q 'git clone --depth 1.*luci-app-adguardhome' "$HERE/scripts/apply-device.sh" \
 	&& ok "apply-device.sh 会投递 adguardhome 源码包" \
 	|| bad "apply-device.sh 未投递 adguardhome（config 项会被丢弃）"
-grep -q 'MENUSORT_MIN_VERSION=' "$HERE/scripts/apply-device.sh" \
-	&& grep -q 'ADGUARDHOME_MIN_VERSION=' "$HERE/scripts/apply-device.sh" \
-	&& ok "两个应用都有最低版本守卫" \
-	|| bad "缺少最低版本守卫（版本回退不会被拦截）"
+if grep -q 'MIN_VERSION' "$HERE/scripts/apply-device.sh"; then
+	bad "发现最低版本守卫（与应用 latest 硬约束冲突）"
+else
+	ok "没有最低版本守卫，始终跟随 latest"
+fi
 grep -q 'files/etc/g68-app-versions' "$HERE/scripts/apply-device.sh" \
 	&& ok "构建时会把实际版本与源码 commit 写入固件" \
 	|| bad "未记录内置应用版本（刷机后无法核对）"

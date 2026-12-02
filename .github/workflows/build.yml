@@ -578,7 +578,7 @@ jobs:
             echo "| \`luci-app-menusort\` | \`${MSV:-未检出}\` | \`${MSC:-未记录}\` | \`${GITHUB_SHA:0:8}\` |"
             echo "| \`luci-app-adguardhome\` | \`${AGV:-未检出}\` | \`${AGC:-未记录}\` | \`${GITHUB_SHA:0:8}\` |"
             echo ""
-            echo "> 两个包在每次构建时实时拉取各自 \`main\` 最新版，版本不写死在 README；实际版本以本表与 \`packages.manifest\` 为准，构建前有最低版本守卫（menusort 1.0.8 / adguardhome 1.0.0）。"
+            echo "> 两个包在每次构建时实时拉取各自 \`main\` 最新版，版本不写死在 README；实际版本以本表与 \`packages.manifest\` 为准，不设版本下限，始终跟随各自 main 最新。"
             echo ""
             echo "### 长期目标（守卫固化，上游更新不得削弱）"
             echo "1. 长按复位键进 MaskROM（u-boot overlay + verify-maskrom 三层断言）"
